@@ -15,7 +15,7 @@ Convierte los canales de arte (ya vienen puestos **#arte** y **#arte-nsfw**) en 
 | Publicaciones que el bot hizo antes con una versión vieja y quedaron mal (p. ej. salió la foto de perfil en vez del video, o un GIF quedó como video) | 🔧 Se corrigen solas **en su mismo lugar** (sin moverse ni perder reacciones), una sola vez después de actualizar |
 
 Cada cosa se sube **en su formato real**, para que al guardarla en cualquier dispositivo (PC, Android, iPhone) quede en su categoría:
-- **Imágenes** → `.jpg` / `.png` (las `.webp` / `.avif` se pasan a `.png`; si pesan demasiado, a `.jpg`).
+- **Imágenes** → `.jpg` / `.png` (las `.webp` / `.avif` se pasan a `.png`; si pesan demasiado, a `.jpg`). Si alguien sube con Nitro una imagen más pesada que el límite del servidor junto con texto, se pasa a `.jpg` para que quepa (nunca se pierde).
 - **GIFs** → `.gif` de verdad. Los "GIF" de Twitter, Bluesky e Imgur en realidad son videos: el bot los convierte a `.gif`. Un `.webp` animado también pasa a `.gif`. Si un GIF pesa demasiado, se achica pero **sigue siendo `.gif`** (nunca se sube un GIF como video).
 - **Videos** → `.mp4` (H.264 + AAC, el formato que abre cualquier dispositivo). Los `.webm`, `.mov`, HEVC, etc. se convierten, y si pesan más de lo que permite el servidor, se comprimen.
 
@@ -99,7 +99,7 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 
 **¿Y si quiero permitir GIFs subidos como archivo?** Pon `PERMITIR_GIFS=si` en `.env`.
 
-**¿Funciona con otras páginas además de X e Instagram?** Sí. **Bluesky** (imágenes originales, galerías de hasta 10 fotos, videos y GIFs, también de cuentas que se ocultan a quien no inició sesión), **pixiv** (imagen completa), y los videos de **YouTube (y Shorts), Vimeo, Twitch, Reddit, Tumblr, Facebook, Streamable** y cientos de páginas más (con yt-dlp). Para cualquier otra página usa la imagen o el video de su vista previa (lo mismo que mostraría Discord). Si no quieres eso, pon `VISTA_PREVIA_OTRAS_PAGINAS=no`. Links de Tenor/Giphy (GIFs de reacción) siempre se borran.
+**¿Funciona con otras páginas además de X e Instagram?** Sí. **Bluesky** (imágenes originales, galerías de hasta 10 fotos, videos y GIFs, también de cuentas que se ocultan a quien no inició sesión), **pixiv** (imagen completa), y los videos de **YouTube (y Shorts), Vimeo, Twitch, Reddit, Tumblr, Facebook, Streamable** y cientos de páginas más (con yt-dlp). Para cualquier otra página usa la imagen o el video de su vista previa (lo mismo que mostraría Discord). También funcionan los links cortos (t.co, bit.ly, go.bsky.app…) y los links directos a una imagen o video. Si no quieres convertir páginas que no sean X, Bluesky, TikTok, Instagram o pixiv (ni YouTube), pon `VISTA_PREVIA_OTRAS_PAGINAS=no`. Links de Tenor/Giphy (GIFs de reacción) y de canales o listas de YouTube siempre se borran.
 
 **Tweets +18 de X ("Age-restricted adult content")** — X solo muestra esos tweets a cuentas con sesión iniciada, así que ningún servicio público puede sacarlos y el bot borra el link avisando "X solo muestra ese tweet (+18) a cuentas con sesión iniciada". Si quieres que también funcionen (opcional):
 1. Usa una cuenta de X **secundaria** (no la principal), mayor de 18, con **Configuración → Privacidad y seguridad → Contenido que ves → "Mostrar contenido multimedia que pueda incluir material delicado"** activado.
@@ -117,6 +117,7 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 **Limitaciones conocidas**
 - **Instagram** bloquea mucho a los bots: el bot usa servicios públicos (kkinstagram, instagramez, ddinstagram…) y solo toma la **primera** imagen o video de un carrusel. A veces no consigue el nombre del autor y solo muestra "@cuenta · Instagram" o "Instagram". Si un día esos servicios dejan de funcionar, el link simplemente se borra.
 - **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter (y yt-dlp si ambos fallan); los tweets +18 necesitan `X_AUTH_TOKEN` (ver arriba). Los GIFs de X se publican como **.gif** de verdad; **TikTok** usa tikwm.com (videos sin marca de agua y carruseles de fotos) y yt-dlp de respaldo. Si un tweet cita a otro que tiene el arte, se usa el arte y el autor del tweet citado.
+- Si algo falla al publicar (p. ej. Discord no responde), el mensaje original **no se borra**: el bot lo reintenta en las siguientes revisiones (hasta 3 veces) sin publicar nada repetido.
 - Las páginas cambian seguido y a veces bloquean descargas (YouTube en especial). yt-dlp (y Deno, que YouTube necesita) se actualizan solos cada vez que abres `iniciar.bat`. Si de un link no se puede sacar nada, se borra y se avisa a la persona. Los videos de YouTube con restricción de edad piden iniciar sesión y no se pueden bajar.
 - **Videos largos**: con el límite normal de Discord (10 MB) caben unos **5 minutos** de video (comprimido). Con más mejoras (boosts) del servidor caben videos más largos. Si no cabe, se avisa a la persona.
 - Al encender, la ventana muestra la **versión** del bot y te avisa si hay una más nueva (cierra la ventana y vuelve a abrir `iniciar.bat`).
