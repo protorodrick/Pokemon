@@ -5,7 +5,9 @@ Mantiene el bot "Solo Arte" funcionando solo, en segundo plano (sin ventana que 
   * Si el bot se cierra o falla, lo vuelve a abrir.
   * Se actualiza solo: el bot, yt-dlp (para YouTube) y este mismo archivo.
   * Si cambias el archivo .env (p. ej. el token), reinicia el bot para usar los cambios.
-  * Mientras la PC está enchufada, evita que se suspenda por inactividad (EVITAR_SUSPENSION en .env).
+  * Evita que la PC se duerma (por inactividad, al cerrar la tapa o con el botón de encendido: solo se apaga
+    la pantalla) y devuelve los ajustes de Windows como estaban al apagar el bot (EVITAR_SUSPENSION en .env).
+  * Si el bot se quedó sin internet un rato, lo reconecta en cuanto el internet vuelve.
   * Todo lo que hace el bot queda en bot.log (iniciar.bat lo muestra en vivo).
 
 iniciar.bat lo instala y lo enciende; detener.bat lo apaga. Uso directo:
@@ -19,6 +21,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -47,6 +50,16 @@ NOMBRE_INICIO = "BotSoloArte"
 HORAS_ACTUALIZAR = 6
 HORAS_YTDLP = 24
 SEGUNDOS_PARA_CERRAR = 120  # si el bot no se cierra solo en este tiempo, se cierra a la fuerza
+SALIDA_RECONECTAR = 75  # el bot se cerró para reconectarse ya (volvió el internet)
+MINUTOS_ENERGIA = 10  # cada cuánto se revisa que los ajustes de energía sigan puestos
+# Ajustes de energía de Windows (en el plan activo) para que la PC no se duerma y el bot siga funcionando.
+# Se guarda cómo estaban y se devuelven tal cual con detener.bat o EVITAR_SUSPENSION=no.
+AJUSTES_ENERGIA = (
+    ("SUB_SLEEP", "STANDBYIDLE", 0),  # suspender por inactividad → nunca
+    ("SUB_BUTTONS", "LIDACTION", 0),  # al cerrar la tapa → no hacer nada (la pantalla se apaga igual)
+    ("SUB_BUTTONS", "PBUTTONACTION", 4),  # botón de encendido → solo apagar la pantalla
+    ("SUB_BUTTONS", "SBUTTONACTION", 4),  # tecla de suspender → solo apagar la pantalla
+)
 MAX_LOG = 5 * 1024 * 1024
 EN_WINDOWS = os.name == "nt"
 SIN_VENTANA = 0x08000000 if EN_WINDOWS else 0  # CREATE_NO_WINDOW
@@ -135,15 +148,23 @@ def es_python_valido(datos: bytes) -> bool:
         return False
 
 
-def opcion_env(nombre: str, defecto: bool) -> bool:
+def valor_env(nombre: str) -> str:
     try:
         for linea in (CARPETA / ".env").read_text(encoding="utf-8", errors="replace").splitlines():
             clave, _, valor = linea.partition("=")
-            if clave.strip() == nombre and valor.strip().strip("\"'"):
-                return valor.strip().strip("\"'").lower() in ("si", "sí", "yes", "y", "true", "1", "on")
+            if clave.strip().lstrip("\ufeff") == nombre:
+                return valor.split("#")[0].strip().strip("\"'").lower()
     except OSError:
         pass
-    return defecto
+    return ""
+
+
+def modo_suspension() -> str:
+    """EVITAR_SUSPENSION en .env: "si" (siempre, también con batería), "enchufada" (solo enchufada) o "no"."""
+    valor = valor_env("EVITAR_SUSPENSION")
+    if valor in ("no", "n", "false", "0", "off"):
+        return "no"
+    return "enchufada" if valor.startswith("enchuf") else "si"
 
 
 def cargar_estado() -> dict:
@@ -194,15 +215,9 @@ def inicio_automatico(activar: bool) -> bool:
     return True
 
 
-_despierta = None
-
-
-def mantener_despierta(querer: bool):
-    """Mientras esté enchufada, que la PC no se suspenda por inactividad (la pantalla sí se puede apagar).
-    Con batería se deja como siempre, para no gastarla."""
-    global _despierta
+def enchufada() -> bool:
     if not EN_WINDOWS:
-        return
+        return True
     import ctypes
 
     class EstadoEnergia(ctypes.Structure):
@@ -210,18 +225,86 @@ def mantener_despierta(querer: bool):
                     ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
                     ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
 
-    kernel = ctypes.windll.kernel32
-    if querer:
-        energia = EstadoEnergia()
-        querer = not kernel.GetSystemPowerStatus(ctypes.byref(energia)) or energia.ACLineStatus != 0
+    energia = EstadoEnergia()
+    return not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(energia)) or energia.ACLineStatus != 0
+
+
+_despierta = None
+
+
+def mantener_despierta(modo: str):
+    """Le pide a Windows que no se duerma mientras el bot funciona (la pantalla sí se puede apagar)."""
+    global _despierta
+    if not EN_WINDOWS:
+        return
+    import ctypes
+    querer = modo == "si" or (modo == "enchufada" and enchufada())
     if querer != _despierta:
+        kernel = ctypes.windll.kernel32
         kernel.SetThreadExecutionState.argtypes = [ctypes.c_uint]
         kernel.SetThreadExecutionState.restype = ctypes.c_uint
         kernel.SetThreadExecutionState(0x80000000 | (0x00000001 if querer else 0))  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
-        if _despierta is not None or querer:
-            registro.info("La PC no se suspenderá mientras esté enchufada." if querer
-                          else "La PC se puede suspender normalmente (con batería o EVITAR_SUSPENSION=no).")
         _despierta = querer
+
+
+def powercfg(*args: str) -> str | None:
+    """Ejecuta powercfg (el programa de Windows para los ajustes de energía). None si falla."""
+    try:
+        r = subprocess.run(["powercfg", *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
+                           creationflags=SIN_VENTANA)
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def plan_activo() -> str | None:
+    m = re.search(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", powercfg("/getactivescheme") or "", re.I)
+    return m.group(0).lower() if m else None
+
+
+def ajustar_energia(modo: str, estado: dict):
+    """Pone los AJUSTES_ENERGIA en el plan de energía activo (con batería también, si el modo es "si") y guarda
+    cómo estaban antes. Con el modo "no", los devuelve como estaban."""
+    if not EN_WINDOWS:
+        return
+    if modo == "no":
+        devolver_energia(estado)
+        return
+    plan = plan_activo()
+    if not plan:
+        return
+    guardados = estado.setdefault("energia", {}).setdefault(plan, {})
+    cambiados = False
+    for sub, ajuste, valor in AJUSTES_ENERGIA:
+        texto = powercfg("/query", plan, sub, ajuste) or ""
+        actuales = [int(x, 16) for x in re.findall(r"0x([0-9a-f]{8})", texto, re.I)[-2:]]  # enchufada, batería
+        if len(actuales) != 2 or (valor and not re.search(rf"\b{valor:03d}\b", texto)):
+            continue  # esta PC no tiene ese ajuste (o esa opción)
+        original = guardados.setdefault(f"{sub} {ajuste}", actuales)
+        quiero = (valor, valor if modo == "si" else original[1])
+        for comando, actual, nuevo in zip(("/setacvalueindex", "/setdcvalueindex"), actuales, quiero):
+            if actual != nuevo and powercfg(comando, plan, sub, ajuste, str(nuevo)) is not None:
+                cambiados = True
+    guardar_estado(estado)
+    if cambiados:
+        powercfg("/setactive", plan)
+        registro.info("Ajustes de energía puestos: la PC no se dormirá " + ("(ni con batería)" if modo == "si" else
+                      "mientras esté enchufada") + ": ni por inactividad, ni al cerrar la tapa, ni con el botón "
+                      "de encendido (solo se apaga la pantalla).")
+
+
+def devolver_energia(estado: dict):
+    """Deja los ajustes de energía de Windows exactamente como estaban antes del bot."""
+    originales = estado.pop("energia", None) or {}
+    for plan, ajustes in originales.items():
+        for clave, (ac, dc) in ajustes.items():
+            sub, ajuste = clave.split()
+            powercfg("/setacvalueindex", plan, sub, ajuste, str(ac))
+            powercfg("/setdcvalueindex", plan, sub, ajuste, str(dc))
+    if originales:
+        powercfg("/setactive", "SCHEME_CURRENT")
+        registro.info("Los ajustes de energía de Windows volvieron a como estaban antes del bot.")
+    guardar_estado(estado)
 
 
 # ---------------------------------------------------------------- Actualizaciones
@@ -329,11 +412,17 @@ def vigilar(reemplazo: bool = False):
     estado = cargar_estado()
     propia = huella(ESTE)
     proceso, inicio, espera_hasta, fallos_seguidos, vigilados, otro_avisado = None, 0.0, 0.0, 0, None, False
+    modo_puesto, energia_revisada = None, 0.0
     while True:
         try:
-            mantener_despierta(opcion_env("EVITAR_SUSPENSION", True))
+            modo = modo_suspension()
+            mantener_despierta(modo)
+            if modo != modo_puesto or time.time() - energia_revisada > MINUTOS_ENERGIA * 60:
+                modo_puesto, energia_revisada = modo, time.time()
+                ajustar_energia(modo, estado)
             if DETENER.exists():
                 parar_bot(proceso, "Apagando el bot (detener.bat)...")
+                devolver_energia(estado)
                 registro.info("Bot apagado. Para encenderlo otra vez, abre iniciar.bat.")
                 break
             if huella(ESTE) != propia:  # este archivo se actualizó: se abre la versión nueva
@@ -361,9 +450,13 @@ def vigilar(reemplazo: bool = False):
                 proceso, espera_hasta = None, 0.0
             elif proceso is not None:  # el bot se cerró solo
                 duro = time.time() - inicio
-                fallos_seguidos = 0 if duro > 600 else fallos_seguidos + 1
+                fallos_seguidos = 0 if duro > 600 else fallos_seguidos + 1  # (así nunca se reinicia sin parar)
                 pausa = 10 if not fallos_seguidos else min(600, 30 * 2 ** (fallos_seguidos - 1))
-                registro.info(f"El bot se cerró (código {proceso.returncode}). Lo vuelvo a abrir en {pausa} segundos...")
+                if proceso.returncode == SALIDA_RECONECTAR and not fallos_seguidos:
+                    pausa = 2
+                    registro.info("Reconectando el bot...")
+                else:
+                    registro.info(f"El bot se cerró (código {proceso.returncode}). Lo vuelvo a abrir en {pausa} segundos...")
                 proceso, espera_hasta = None, time.time() + pausa
 
             # El bot no está funcionando: abrirlo (ya mismo si se pidió o si cambió la configuración)
@@ -387,7 +480,7 @@ def vigilar(reemplazo: bool = False):
         except Exception:
             registro.info("Error en el vigilante:\n" + traceback.format_exc())
         time.sleep(5)
-    mantener_despierta(False)
+    mantener_despierta("no")
     yo.close()
 
 
@@ -399,6 +492,10 @@ def instalar():
             print("  ✓ El bot arrancará solo cada vez que inicies sesión en Windows.")
     except OSError as e:
         print(f"  (No pude activar el inicio automático: {e})")
+    modo = modo_suspension()
+    if modo != "no":
+        print("  ✓ La PC no se dormirá" + (" (tampoco con batería)" if modo == "si" else " mientras esté enchufada")
+              + ": al cerrar la tapa o con el botón de\n    encendido solo se apaga la pantalla (EVITAR_SUSPENSION en .env).")
     if en_uso(PUERTO_VIGILANTE):
         REINICIAR.touch()
         print("  ✓ El bot ya estaba funcionando en segundo plano: se reinicia con lo último.")
@@ -413,13 +510,15 @@ def detener():
     except OSError:
         pass
     if not en_uso(PUERTO_VIGILANTE):
+        devolver_energia(cargar_estado())
         print("\n  El bot en segundo plano no estaba encendido. Ya no arrancará solo con Windows.\n")
         return
     DETENER.touch()
     print("\n  Apagando el bot (si está publicando algo, espera a que termine; puede tardar hasta 2 minutos)...")
     for _ in range(SEGUNDOS_PARA_CERRAR + 30):
         if not en_uso(PUERTO_VIGILANTE):
-            print("  ✓ Listo: el bot está apagado y ya no arrancará solo. Para encenderlo de nuevo, abre iniciar.bat.\n")
+            print("  ✓ Listo: el bot está apagado y ya no arrancará solo. Los ajustes de energía de Windows\n"
+                  "    volvieron a como estaban. Para encenderlo de nuevo, abre iniciar.bat.\n")
             return
         time.sleep(1)
     print("  El bot todavía no se apagó. Espera un poco o reinicia la PC.\n")

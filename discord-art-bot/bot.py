@@ -32,8 +32,11 @@ import re
 import secrets
 import shutil
 import socket
+import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
@@ -67,7 +70,7 @@ try:  # Deno: YouTube lo necesita para entregar sus videos
 except Exception:
     DENO = shutil.which("deno")
 
-VERSION = "2026.12.11-7"
+VERSION = "2026.12.11-8"
 URL_VERSION = ("https://raw.githubusercontent.com/protorodrick/Pokemon/"
                "claude/discord-art-channel-images-perluq/discord-art-bot/bot.py")
 
@@ -119,6 +122,8 @@ PUERTO_CANDADO = 47613  # para no abrir el bot dos veces a la vez
 SEGUNDO_PLANO = os.getenv("SOLO_ARTE_SEGUNDO_PLANO") == "1"  # lo abrió segundo_plano.py (sin ventana)
 ARCHIVO_CERRAR = Path(__file__).with_name("cerrar_bot.flag")  # segundo_plano.py lo crea para cerrar el bot
 PUERTO_SEGUNDO_PLANO = 47614  # el candado de segundo_plano.py
+SALIDA_RECONECTAR = 75  # código con el que el bot se cierra para que segundo_plano.py lo reconecte ya
+URL_DISCORD = "https://discord.com/api/v10/gateway"  # para saber si hay internet (y Discord responde)
 TEXTO_REGLA = ("En este canal solo se pueden publicar **imágenes** (desde tu PC o la galería del celular) "
                "o **links** de publicaciones con imágenes, GIFs o videos. "
                "Los GIFs y videos solo se aceptan por link. 🎨")
@@ -611,6 +616,8 @@ class SoloArte(discord.Client):
         self.tareas: set[asyncio.Task] = set()
         self.ocupado = 0  # mensajes que se están revisando ahora mismo
         self.cerrando = False
+        self.sin_conexion_desde: float | None = None
+        self.codigo_salida = 0
         self.turno_ffmpeg = asyncio.Semaphore(1)  # una conversión a la vez para no saturar la PC
 
     async def setup_hook(self):
@@ -631,9 +638,20 @@ class SoloArte(discord.Client):
     async def esperar_cierre(self):
         """Solo en segundo plano: cuando segundo_plano.py pide cerrar el bot (para reiniciarlo, actualizarlo o
         apagarlo), se cierra en cuanto termina lo que está publicando, para no dejar nada a medias. Lo que
-        llegue mientras tanto se arregla al volver. También se cierra si segundo_plano.py ya no está."""
+        llegue mientras tanto se arregla al volver. También se cierra si segundo_plano.py ya no está.
+        Y si estuvo sin conexión más de 3 minutos, en cuanto vuelve el internet se cierra para que
+        segundo_plano.py lo reconecte al instante (discord.py, después de un corte largo, puede tardar
+        hasta 17 minutos entre reintentos)."""
+        comprobado = 0.0
         while not ARCHIVO_CERRAR.exists() and segundo_plano_abierto():
             await asyncio.sleep(2)
+            ahora = time.monotonic()
+            if self.sin_conexion_desde and ahora - self.sin_conexion_desde > 180 and ahora - comprobado > 30:
+                comprobado = ahora
+                if await self.hay_internet():
+                    log.info("Volvió el internet: reconectando el bot ya mismo.")
+                    self.codigo_salida = SALIDA_RECONECTAR
+                    break
         self.cerrando = True
         log.info("Cerrando el bot%s...", " (termino primero lo que estoy publicando)" if self.ocupado else "")
         while self.ocupado:
@@ -647,6 +665,7 @@ class SoloArte(discord.Client):
 
     # ------------------------------------------------------------ Arranque y repaso de canales
     async def on_ready(self):
+        self.sin_conexion_desde = None
         log.info("Conectado como %s — Bot Solo Arte versión %s", self.user, VERSION)
         primera, self.primera_conexion = self.primera_conexion, False
         if primera:
@@ -670,10 +689,21 @@ class SoloArte(discord.Client):
             self.en_segundo_plano(self.limpiar_historial())
 
     async def on_disconnect(self):
-        log.warning("Se perdió la conexión con Discord. Reintentando...")
+        if self.sin_conexion_desde is None:  # (discord.py avisa en cada reintento: se dice una sola vez)
+            self.sin_conexion_desde = time.monotonic()
+            log.warning("Se perdió la conexión con Discord. El bot se reconecta solo; lo que se publique "
+                        "mientras tanto se arregla al volver.")
 
     async def on_resumed(self):
+        self.sin_conexion_desde = None
         log.info("Conexión recuperada.")
+
+    async def hay_internet(self) -> bool:
+        try:
+            async with self.http_session.get(URL_DISCORD, timeout=aiohttp.ClientTimeout(total=10)) as r:
+                return r.status < 500
+        except Exception:
+            return False
 
     async def borrar_comandos_viejos(self):
         """Quita el comando /solo-arte de una versión anterior: este bot no tiene comandos."""
@@ -1776,6 +1806,39 @@ def segundo_plano_abierto() -> bool:
         s.close()
 
 
+def esperar_internet() -> bool:
+    """Al prender la PC (o al despertarla) el Wi-Fi tarda un poco: se espera a que haya internet en vez de
+    fallar. Devuelve False si mientras tanto segundo_plano.py pidió cerrar el bot."""
+    avisado = False
+    while True:
+        try:
+            urllib.request.urlopen(urllib.request.Request(URL_DISCORD, headers={"User-Agent": UA_NAVEGADOR}),
+                                   timeout=10).close()
+            return True
+        except urllib.error.HTTPError:
+            return True  # Discord respondió (aunque sea con un error): hay internet
+        except Exception:
+            pass
+        if SEGUNDO_PLANO and (ARCHIVO_CERRAR.exists() or not segundo_plano_abierto()):
+            return False
+        if not avisado:
+            avisado = True
+            log.warning("No hay internet. El bot se conectará solo en cuanto vuelva (lo que se publique "
+                        "mientras tanto se arregla al volver).")
+        time.sleep(10)
+
+
+class AvisoDeReconexion(logging.Filter):
+    """discord.py muestra un error largo cada vez que reintenta conectarse: se cambia por un aviso corto."""
+
+    def filter(self, registro: logging.LogRecord) -> bool:
+        if registro.name == "discord.client" and str(registro.msg).startswith("Attempting a reconnect"):
+            registro.msg = "Sin conexión con Discord: reintento en %.0f segundos."
+            registro.levelno, registro.levelname = logging.WARNING, "WARNING"
+            registro.exc_info, registro.exc_text = None, None
+        return True
+
+
 def otro_bot_abierto() -> bool:
     """Si el bot ya está corriendo en otra ventana, dos copias publicarían todo dos veces."""
     global _candado
@@ -1788,8 +1851,10 @@ def otro_bot_abierto() -> bool:
         return True
 
 
-def main():
+def main() -> int | None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)s  %(message)s")
+    for manejador in logging.getLogger().handlers:
+        manejador.addFilter(AvisoDeReconexion())
     if otro_bot_abierto():
         print("\n*** El bot ya está funcionando (en segundo plano o en otra ventana): no hace falta abrirlo otra vez.\n")
         return
@@ -1803,8 +1868,12 @@ def main():
               "*** letras que se parecen a números). Genera uno nuevo con 'Reset Token' en:\n"
               f"    {link_portal(None)}\n" + rehacer)
         return
+    if not esperar_internet():
+        return 0
+    cliente = SoloArte()
     try:
-        SoloArte().run(TOKEN, log_handler=None)
+        cliente.run(TOKEN, log_handler=None)
+        return cliente.codigo_salida
     except discord.LoginFailure:
         print("\n*** Discord dice que el token no es válido. Genera uno nuevo con 'Reset Token' aquí:\n"
               f"    {link_portal(app_id)}\n" + rehacer)
@@ -1816,4 +1885,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

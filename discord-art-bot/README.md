@@ -56,8 +56,11 @@ Desde que abres `iniciar.bat` una vez, el bot funciona **sin ninguna ventana**:
 - **Arranca solo** cada vez que prendes la PC (al iniciar sesión en Windows). No tienes que abrir nada.
 - Si el bot se cierra o falla por cualquier motivo, **se vuelve a abrir solo** en unos segundos.
 - La ventana negra de `iniciar.bat` solo **muestra** lo que hace el bot: **puedes cerrarla** cuando quieras y el bot sigue funcionando. Para volver a verla, abre `iniciar.bat` otra vez (eso también reinicia el bot con lo último).
-- Mientras la PC esté **enchufada**, no se suspende sola por inactividad (la pantalla sí se apaga). Si no quieres eso, pon `EVITAR_SUSPENSION=no` en `.env`. Cerrar la tapa de una laptop o suspenderla a mano sí la duerme.
-- Con la PC **apagada** (o suspendida) el bot no puede funcionar, pero **no se pierde nada**: al volver, revisa todo lo que se publicó mientras tanto y lo arregla.
+- **La laptop no se duerme mientras el bot está encendido**: ni por inactividad, ni al **cerrar la tapa**, ni con el **botón de encendido**. En esos casos solo se apaga la pantalla, y el bot sigue funcionando con la laptop cerrada. Consejo: presiona **Windows + L** antes de cerrar la tapa para bloquearla.
+  - Funciona también con batería. Si prefieres que con batería se duerma como siempre, pon `EVITAR_SUSPENSION=enchufada` en `.env` (o `no` para no cambiar nada).
+  - Al apagar el bot con `detener.bat`, los ajustes de energía de Windows vuelven exactamente a como estaban.
+  - ⚠️ No la guardes **encendida** en una mochila cerrada (se calienta y gasta batería): para guardarla, usa **Inicio → Suspender** o apágala.
+- Lo que **ningún programa puede evitar**: si la laptop se suspende de verdad (Inicio → Suspender, o batería agotada), se apaga o se queda **sin internet**, el bot no puede recibir nada (los mensajes de Discord llegan por internet). Pero **no se pierde nada**: en cuanto vuelve la conexión, el bot se reconecta solo en segundos y arregla todo lo que se publicó mientras tanto.
 - **Para apagar el bot de verdad**: doble clic en **`detener.bat`** (también deja de arrancar solo con Windows). Para encenderlo otra vez, abre `iniciar.bat`.
 - Todo lo que hace el bot queda guardado en el archivo `bot.log` de la carpeta.
 
