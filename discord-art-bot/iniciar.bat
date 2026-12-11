@@ -11,7 +11,7 @@ call :actualizar
 if not exist .env goto pedirtoken
 findstr /c:"pega_aqui_el_token" .env >nul
 if not errorlevel 1 goto pedirtoken
-goto arrancar
+goto preparar
 
 :pedirtoken
 cls
@@ -35,33 +35,30 @@ echo.
 echo  Guardado. (Si algun dia necesitas cambiarlo, borra el archivo .env)
 echo.
 
-:arrancar
-if not exist .venv (
-  echo  Instalando lo necesario. La primera vez tarda uno o dos minutos...
-  py -m venv .venv
-)
-call .venv\Scripts\activate.bat
-pip install -q --disable-pip-version-check -r requirements.txt
-rem yt-dlp se actualiza cada vez (las paginas de video cambian seguido); deno lo necesita YouTube
-pip install -q --disable-pip-version-check -U "yt-dlp[default,deno]" || pip install -q --disable-pip-version-check -U "yt-dlp[default]"
-echo.
-echo  Iniciando el bot... (deja esta ventana abierta mientras quieras que funcione)
-echo.
-python bot.py
-echo.
-pause
+:preparar
+if exist .venv\Scripts\pythonw.exe goto encender
+echo  Instalando lo necesario. La primera vez tarda unos minutos...
+py -m venv .venv
+.venv\Scripts\python.exe -m pip install -q --disable-pip-version-check -r requirements.txt
+rem deno lo necesita YouTube (despues, yt-dlp se actualiza solo una vez al dia)
+.venv\Scripts\python.exe -m pip install -q --disable-pip-version-check -U "yt-dlp[default,deno]" || .venv\Scripts\python.exe -m pip install -q --disable-pip-version-check -U "yt-dlp[default]"
+
+:encender
+rem El bot funciona en SEGUNDO PLANO: arranca solo al prender la PC y se vuelve a abrir si se cierra.
+.venv\Scripts\python.exe segundo_plano.py --instalar
+if errorlevel 1 goto error
+rem Esta ventana solo muestra lo que hace el bot: cerrarla no lo apaga (para eso esta detener.bat).
+.venv\Scripts\python.exe segundo_plano.py --ver
 exit /b
 
 :actualizar
 echo  Buscando la ultima version del bot...
 set "BASE=https://raw.githubusercontent.com/protorodrick/Pokemon/claude/discord-art-channel-images-perluq/discord-art-bot"
-curl.exe -fsSL --max-time 60 -o bot.py.nuevo "%BASE%/bot.py" 2>nul || goto sinactualizar
-curl.exe -fsSL --max-time 60 -o requirements.txt.nuevo "%BASE%/requirements.txt" 2>nul || goto sinactualizar
-curl.exe -fsSL --max-time 60 -o .env.example.nuevo "%BASE%/.env.example" 2>nul || goto sinactualizar
-py -c "import ast,sys; ast.parse(open(sys.argv[1],encoding='utf-8').read())" bot.py.nuevo >nul 2>nul || goto sinactualizar
-move /y bot.py.nuevo bot.py >nul
-move /y requirements.txt.nuevo requirements.txt >nul
-move /y .env.example.nuevo .env.example >nul
+for %%F in (bot.py segundo_plano.py requirements.txt .env.example detener.bat) do (
+  curl.exe -fsSL --max-time 60 -o "%%F.nuevo" "%BASE%/%%F" 2>nul || goto sinactualizar
+)
+py -c "import ast,sys; [ast.parse(open(f,encoding='utf-8').read()) for f in sys.argv[1:]]" bot.py.nuevo segundo_plano.py.nuevo >nul 2>nul || goto sinactualizar
+for %%F in (bot.py segundo_plano.py requirements.txt .env.example detener.bat) do move /y "%%F.nuevo" "%%F" >nul
 echo  Listo: tienes la ultima version del bot.
 echo.
 exit /b
@@ -70,6 +67,19 @@ exit /b
 del /q *.nuevo 2>nul
 echo  (No se pudo buscar actualizaciones; se usa la version que ya tienes.)
 echo.
+if not exist segundo_plano.py goto sinarchivos
+exit /b
+
+:sinarchivos
+echo  Falta el archivo segundo_plano.py y no se pudo descargar. Revisa tu internet
+echo  y vuelve a abrir iniciar.bat
+pause
+exit
+
+:error
+echo.
+echo  Algo salio mal al encender el bot. Borra la carpeta .venv y vuelve a abrir iniciar.bat
+pause
 exit /b
 
 :sinpython

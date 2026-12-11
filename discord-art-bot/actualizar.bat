@@ -5,11 +5,11 @@ echo.
 echo  Descargando la ultima version del bot (tu token y ajustes se conservan)...
 echo.
 set "BASE=https://raw.githubusercontent.com/protorodrick/Pokemon/claude/discord-art-channel-images-perluq/discord-art-bot"
-for %%F in (bot.py requirements.txt .env.example iniciar.bat) do (
+for %%F in (bot.py segundo_plano.py requirements.txt .env.example iniciar.bat detener.bat) do (
   curl.exe -fsSL -o "%%F.nuevo" "%BASE%/%%F" || goto fallo
 )
-for %%F in (bot.py requirements.txt .env.example iniciar.bat) do move /y "%%F.nuevo" "%%F" >nul
-echo  Actualizado. Iniciando el bot...
+for %%F in (bot.py segundo_plano.py requirements.txt .env.example iniciar.bat detener.bat) do move /y "%%F.nuevo" "%%F" >nul
+echo  Actualizado. Encendiendo el bot...
 echo.
 call iniciar.bat
 exit /b

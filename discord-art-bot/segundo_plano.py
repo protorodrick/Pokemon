@@ -1,0 +1,478 @@
+"""
+Mantiene el bot "Solo Arte" funcionando solo, en segundo plano (sin ventana que se pueda cerrar sin querer):
+
+  * Arranca solo cada vez que inicias sesión en Windows (iniciar.bat lo deja configurado).
+  * Si el bot se cierra o falla, lo vuelve a abrir.
+  * Se actualiza solo: el bot, yt-dlp (para YouTube) y este mismo archivo.
+  * Si cambias el archivo .env (p. ej. el token), reinicia el bot para usar los cambios.
+  * Mientras la PC está enchufada, evita que se suspenda por inactividad (EVITAR_SUSPENSION en .env).
+  * Todo lo que hace el bot queda en bot.log (iniciar.bat lo muestra en vivo).
+
+iniciar.bat lo instala y lo enciende; detener.bat lo apaga. Uso directo:
+  python segundo_plano.py             → vigila el bot (así lo arranca Windows, con pythonw.exe: sin ventana)
+  python segundo_plano.py --instalar  → inicio automático + encenderlo ahora
+  python segundo_plano.py --detener   → apagarlo y quitar el inicio automático
+  python segundo_plano.py --ver       → mostrar en vivo lo que hace el bot
+"""
+
+import ast
+import hashlib
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.request
+from pathlib import Path
+
+ESTE = Path(__file__).resolve()
+CARPETA = ESTE.parent
+BOT = CARPETA / "bot.py"
+LOG = CARPETA / "bot.log"
+LOG_VIEJO = CARPETA / "bot.log.1"
+ESTADO = CARPETA / "segundo_plano.json"
+DETENER = CARPETA / "detener.flag"  # detener.bat: apagar todo
+REINICIAR = CARPETA / "reiniciar.flag"  # iniciar.bat: reiniciar el bot ya
+CERRAR_BOT = CARPETA / "cerrar_bot.flag"  # el bot se cierra solo en cuanto no esté publicando nada
+URL_BASE = os.getenv("SOLO_ARTE_URL_BASE") or ("https://raw.githubusercontent.com/protorodrick/Pokemon/"
+                                              "claude/discord-art-channel-images-perluq/discord-art-bot")
+ACTUALIZABLES = ("bot.py", "requirements.txt", ".env.example", "segundo_plano.py")
+VIGILADOS = ("bot.py", ".env", "requirements.txt")  # si cambian, se reinicia el bot
+PUERTO_VIGILANTE = 47614  # para no tener dos vigilantes
+PUERTO_BOT = 47613  # el mismo que usa bot.py
+NOMBRE_INICIO = "BotSoloArte"
+HORAS_ACTUALIZAR = 6
+HORAS_YTDLP = 24
+SEGUNDOS_PARA_CERRAR = 120  # si el bot no se cierra solo en este tiempo, se cierra a la fuerza
+MAX_LOG = 5 * 1024 * 1024
+EN_WINDOWS = os.name == "nt"
+SIN_VENTANA = 0x08000000 if EN_WINDOWS else 0  # CREATE_NO_WINDOW
+SEPARADO = 0x00000008 | 0x00000200 if EN_WINDOWS else 0  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+FUERA_DEL_GRUPO = 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
+
+
+# ---------------------------------------------------------------- Registro (bot.log)
+class Registro:
+    def __init__(self):
+        self.candado = threading.Lock()
+        self.archivo = None
+
+    def escribir(self, texto: str):
+        with self.candado:
+            try:
+                if self.archivo is None:
+                    self.archivo = open(LOG, "a", encoding="utf-8", errors="replace")
+                self.archivo.write(texto.rstrip("\r\n") + "\n")
+                self.archivo.flush()
+                if self.archivo.tell() > MAX_LOG:  # se guarda solo lo último
+                    self.archivo.close()
+                    self.archivo = None
+                    os.replace(LOG, LOG_VIEJO)
+            except OSError:
+                if self.archivo:
+                    self.archivo.close()
+                self.archivo = None
+
+    def info(self, mensaje: str):
+        self.escribir(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  INFO  [segundo plano] {mensaje}")
+
+
+registro = Registro()
+
+
+# ---------------------------------------------------------------- Utilidades
+def candado(puerto: int) -> socket.socket | None:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        s.bind(("127.0.0.1", puerto))
+        s.listen(1)
+        return s
+    except OSError:
+        s.close()
+        return None
+
+
+def en_uso(puerto: int) -> bool:
+    s = candado(puerto)
+    if s:
+        s.close()
+    return s is None
+
+
+def python_consola() -> str:
+    """python.exe (el bot necesita una salida de texto para el registro), aunque esto corra con pythonw.exe."""
+    p = Path(sys.executable)
+    return str(p.with_name("python.exe")) if p.name.lower() == "pythonw.exe" and p.with_name("python.exe").exists() else str(p)
+
+
+def python_sin_ventana() -> str:
+    p = Path(sys.executable)
+    return str(p.with_name("pythonw.exe")) if EN_WINDOWS and p.with_name("pythonw.exe").exists() else str(p)
+
+
+def huella(ruta: Path) -> str | None:
+    """Cambia solo si cambia el contenido del archivo."""
+    try:
+        return hashlib.sha256(ruta.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def huellas() -> tuple:
+    return tuple(huella(CARPETA / n) for n in VIGILADOS)
+
+
+def es_python_valido(datos: bytes) -> bool:
+    try:
+        ast.parse(datos.decode("utf-8"))
+        return True
+    except Exception:
+        return False
+
+
+def opcion_env(nombre: str, defecto: bool) -> bool:
+    try:
+        for linea in (CARPETA / ".env").read_text(encoding="utf-8", errors="replace").splitlines():
+            clave, _, valor = linea.partition("=")
+            if clave.strip() == nombre and valor.strip().strip("\"'"):
+                return valor.strip().strip("\"'").lower() in ("si", "sí", "yes", "y", "true", "1", "on")
+    except OSError:
+        pass
+    return defecto
+
+
+def cargar_estado() -> dict:
+    try:
+        datos = json.loads(ESTADO.read_text(encoding="utf-8"))
+        return datos if isinstance(datos, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def guardar_estado(estado: dict):
+    try:
+        temporal = ESTADO.with_suffix(".tmp")
+        temporal.write_text(json.dumps(estado), encoding="utf-8")
+        os.replace(temporal, ESTADO)
+    except OSError:
+        pass
+
+
+def lanzar_segundo_plano(*args: str):
+    """Abre otra copia de este archivo, separada de cualquier ventana (cerrar la ventana no la apaga)."""
+    comando = [python_sin_ventana(), str(ESTE), *args]
+    silencio = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=CARPETA)
+    if EN_WINDOWS:
+        try:
+            subprocess.Popen(comando, creationflags=SEPARADO | FUERA_DEL_GRUPO, close_fds=True, **silencio)
+        except OSError:
+            subprocess.Popen(comando, creationflags=SEPARADO, close_fds=True, **silencio)
+    else:
+        subprocess.Popen(comando, start_new_session=True, **silencio)
+
+
+# ---------------------------------------------------------------- Windows: inicio automático y suspensión
+def inicio_automatico(activar: bool) -> bool:
+    """Lo registra (o lo quita) para que Windows lo abra al iniciar sesión, sin ventana."""
+    if not EN_WINDOWS:
+        return False
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run",
+                        0, winreg.KEY_SET_VALUE) as clave:
+        if activar:
+            winreg.SetValueEx(clave, NOMBRE_INICIO, 0, winreg.REG_SZ, f'"{python_sin_ventana()}" "{ESTE}"')
+        else:
+            try:
+                winreg.DeleteValue(clave, NOMBRE_INICIO)
+            except FileNotFoundError:
+                pass
+    return True
+
+
+_despierta = None
+
+
+def mantener_despierta(querer: bool):
+    """Mientras esté enchufada, que la PC no se suspenda por inactividad (la pantalla sí se puede apagar).
+    Con batería se deja como siempre, para no gastarla."""
+    global _despierta
+    if not EN_WINDOWS:
+        return
+    import ctypes
+
+    class EstadoEnergia(ctypes.Structure):
+        _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                    ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                    ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
+
+    kernel = ctypes.windll.kernel32
+    if querer:
+        energia = EstadoEnergia()
+        querer = not kernel.GetSystemPowerStatus(ctypes.byref(energia)) or energia.ACLineStatus != 0
+    if querer != _despierta:
+        kernel.SetThreadExecutionState.argtypes = [ctypes.c_uint]
+        kernel.SetThreadExecutionState.restype = ctypes.c_uint
+        kernel.SetThreadExecutionState(0x80000000 | (0x00000001 if querer else 0))  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+        if _despierta is not None or querer:
+            registro.info("La PC no se suspenderá mientras esté enchufada." if querer
+                          else "La PC se puede suspender normalmente (con batería o EVITAR_SUSPENSION=no).")
+        _despierta = querer
+
+
+# ---------------------------------------------------------------- Actualizaciones
+def pip(*args: str) -> bool:
+    try:
+        r = subprocess.run([python_consola(), "-m", "pip", "install", "-q", "--disable-pip-version-check",
+                            "--retries", "1", "--timeout", "20", *args], cwd=CARPETA, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=1200, creationflags=SIN_VENTANA)
+        if r.returncode:
+            error = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+            registro.info("No se pudo instalar/actualizar (" + " ".join(args) + "): " + (error[-1] if error else "?"))
+        return r.returncode == 0
+    except Exception as e:
+        registro.info(f"No se pudo ejecutar pip: {e}")
+        return False
+
+
+def preparar_dependencias(estado: dict):
+    requisitos = huella(CARPETA / "requirements.txt")
+    if requisitos and estado.get("requisitos") != requisitos:
+        registro.info("Instalando lo necesario para el bot (la primera vez tarda unos minutos)...")
+        if pip("-r", "requirements.txt"):
+            estado["requisitos"] = requisitos
+    if time.time() - estado.get("ytdlp", 0) > HORAS_YTDLP * 3600:  # YouTube y otras páginas cambian seguido
+        estado["ytdlp"] = time.time()
+        pip("-U", "yt-dlp[default,deno]") or pip("-U", "yt-dlp[default]")
+    guardar_estado(estado)
+
+
+def descargar(nombre: str) -> bytes | None:
+    try:
+        pedido = urllib.request.Request(f"{URL_BASE}/{nombre}", headers={"User-Agent": "solo-arte-bot", "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(pedido, timeout=60) as r:
+            return r.read()
+    except Exception:
+        return None
+
+
+def buscar_actualizacion() -> list[str]:
+    """Baja la última versión. Solo cambia los archivos si llegaron todos completos y sin errores."""
+    nuevos = {}
+    for nombre in ACTUALIZABLES:
+        datos = descargar(nombre)
+        if not datos or (nombre.endswith(".py") and not es_python_valido(datos)):
+            return []  # sin internet o descarga incompleta: se intenta más tarde
+        nuevos[nombre] = datos
+    cambiados = []
+    for nombre, datos in nuevos.items():
+        ruta = CARPETA / nombre
+        try:
+            if ruta.exists() and ruta.read_bytes() == datos:
+                continue
+            temporal = ruta.with_name(ruta.name + ".nuevo")
+            temporal.write_bytes(datos)
+            os.replace(temporal, ruta)
+            cambiados.append(nombre)
+        except OSError as e:
+            registro.info(f"No pude actualizar {nombre}: {e}")
+    if cambiados:
+        registro.info("Versión nueva descargada: " + ", ".join(cambiados))
+    return cambiados
+
+
+# ---------------------------------------------------------------- El bot
+def arrancar_bot() -> subprocess.Popen:
+    CERRAR_BOT.unlink(missing_ok=True)
+    entorno = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", SOLO_ARTE_SEGUNDO_PLANO="1")
+    proceso = subprocess.Popen([python_consola(), str(BOT)], cwd=CARPETA, env=entorno, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=SIN_VENTANA)
+
+    def copiar_salida():
+        for linea in iter(proceso.stdout.readline, b""):
+            registro.escribir(linea.decode("utf-8", "replace"))
+
+    threading.Thread(target=copiar_salida, daemon=True).start()
+    return proceso
+
+
+def parar_bot(proceso: subprocess.Popen | None, motivo: str):
+    """Le pide al bot que se cierre en cuanto termine lo que está publicando (así nada queda a medias)."""
+    if proceso is None or proceso.poll() is not None:
+        return
+    registro.info(motivo)
+    try:
+        CERRAR_BOT.touch()
+        proceso.wait(timeout=SEGUNDOS_PARA_CERRAR)
+    except subprocess.TimeoutExpired:
+        proceso.kill()
+        proceso.wait()
+    finally:
+        CERRAR_BOT.unlink(missing_ok=True)
+
+
+def vigilar(reemplazo: bool = False):
+    """El vigilante: mantiene el bot abierto, actualizado y con la configuración al día."""
+    yo = candado(PUERTO_VIGILANTE)
+    for _ in range(60 if reemplazo else 5):  # (si se está reemplazando, la versión anterior todavía se cierra)
+        if yo:
+            break
+        time.sleep(1)
+        yo = candado(PUERTO_VIGILANTE)
+    if yo is None:
+        return  # ya hay otro funcionando
+    registro.info(f"Funcionando en segundo plano (carpeta {CARPETA}).")
+    estado = cargar_estado()
+    propia = huella(ESTE)
+    proceso, inicio, espera_hasta, fallos_seguidos, vigilados, otro_avisado = None, 0.0, 0.0, 0, None, False
+    while True:
+        try:
+            mantener_despierta(opcion_env("EVITAR_SUSPENSION", True))
+            if DETENER.exists():
+                parar_bot(proceso, "Apagando el bot (detener.bat)...")
+                registro.info("Bot apagado. Para encenderlo otra vez, abre iniciar.bat.")
+                break
+            if huella(ESTE) != propia:  # este archivo se actualizó: se abre la versión nueva
+                propia = huella(ESTE)
+                if es_python_valido(ESTE.read_bytes()):
+                    parar_bot(proceso, "Actualizando el programa que mantiene el bot encendido...")
+                    yo.close()
+                    lanzar_segundo_plano("--reemplazo")
+                    return
+            if time.time() - estado.get("busqueda", 0) > HORAS_ACTUALIZAR * 3600:
+                estado["busqueda"] = time.time()
+                guardar_estado(estado)
+                buscar_actualizacion()
+
+            if proceso is not None and proceso.poll() is None:  # el bot está funcionando
+                if REINICIAR.exists():
+                    parar_bot(proceso, "Reiniciando el bot...")
+                elif huellas() != vigilados:
+                    parar_bot(proceso, "Cambió la configuración (.env) o hay una versión nueva: reiniciando el bot...")
+                elif time.time() - estado.get("ytdlp", 0) > HORAS_YTDLP * 3600:
+                    parar_bot(proceso, "Reiniciando el bot para actualizar yt-dlp (YouTube y otras páginas)...")
+                else:
+                    time.sleep(5)
+                    continue
+                proceso, espera_hasta = None, 0.0
+            elif proceso is not None:  # el bot se cerró solo
+                duro = time.time() - inicio
+                fallos_seguidos = 0 if duro > 600 else fallos_seguidos + 1
+                pausa = 10 if not fallos_seguidos else min(600, 30 * 2 ** (fallos_seguidos - 1))
+                registro.info(f"El bot se cerró (código {proceso.returncode}). Lo vuelvo a abrir en {pausa} segundos...")
+                proceso, espera_hasta = None, time.time() + pausa
+
+            # El bot no está funcionando: abrirlo (ya mismo si se pidió o si cambió la configuración)
+            if REINICIAR.exists():  # iniciar.bat: abrirlo ya, con yt-dlp al día
+                REINICIAR.unlink(missing_ok=True)
+                estado["ytdlp"], espera_hasta, fallos_seguidos = 0, 0.0, 0
+            elif vigilados is not None and huellas() != vigilados:  # p. ej. se arregló el token en .env
+                espera_hasta, fallos_seguidos = 0.0, 0
+            if time.time() >= espera_hasta:
+                if en_uso(PUERTO_BOT):  # el bot está abierto en otra ventana (p. ej. la ventana negra de antes)
+                    if not otro_avisado:
+                        registro.info("El bot ya está abierto en otra ventana: ciérrala y en segundo plano se abrirá solo.")
+                        otro_avisado = True
+                    espera_hasta = time.time() + 30
+                else:
+                    otro_avisado = False
+                    preparar_dependencias(estado)
+                    vigilados = huellas()
+                    registro.info("Abriendo el bot...")
+                    proceso, inicio = arrancar_bot(), time.time()
+        except Exception:
+            registro.info("Error en el vigilante:\n" + traceback.format_exc())
+        time.sleep(5)
+    mantener_despierta(False)
+    yo.close()
+
+
+# ---------------------------------------------------------------- Comandos de iniciar.bat / detener.bat
+def instalar():
+    DETENER.unlink(missing_ok=True)
+    try:
+        if inicio_automatico(True):
+            print("  ✓ El bot arrancará solo cada vez que inicies sesión en Windows.")
+    except OSError as e:
+        print(f"  (No pude activar el inicio automático: {e})")
+    if en_uso(PUERTO_VIGILANTE):
+        REINICIAR.touch()
+        print("  ✓ El bot ya estaba funcionando en segundo plano: se reinicia con lo último.")
+    else:
+        lanzar_segundo_plano()
+        print("  ✓ El bot se está encendiendo en segundo plano.")
+
+
+def detener():
+    try:
+        inicio_automatico(False)
+    except OSError:
+        pass
+    if not en_uso(PUERTO_VIGILANTE):
+        print("\n  El bot en segundo plano no estaba encendido. Ya no arrancará solo con Windows.\n")
+        return
+    DETENER.touch()
+    print("\n  Apagando el bot (si está publicando algo, espera a que termine; puede tardar hasta 2 minutos)...")
+    for _ in range(SEGUNDOS_PARA_CERRAR + 30):
+        if not en_uso(PUERTO_VIGILANTE):
+            print("  ✓ Listo: el bot está apagado y ya no arrancará solo. Para encenderlo de nuevo, abre iniciar.bat.\n")
+            return
+        time.sleep(1)
+    print("  El bot todavía no se apagó. Espera un poco o reinicia la PC.\n")
+
+
+def ver():
+    """Muestra en vivo lo que hace el bot. Cerrar esta ventana no apaga el bot."""
+    print("\n  ==================================================================")
+    print("    El bot funciona en SEGUNDO PLANO: puedes cerrar esta ventana")
+    print("    cuando quieras y el bot sigue funcionando (también se abre solo")
+    print("    al prender la PC). Para apagarlo de verdad, abre detener.bat")
+    print("  ==================================================================\n")
+    print("  Lo último que hizo el bot (se actualiza en vivo):\n")
+    posicion, cortada = None, False
+    comprobado, avisado = time.time(), False  # (la primera comprobación, cuando ya tuvo tiempo de arrancar)
+    try:
+        while True:
+            try:
+                tamano = LOG.stat().st_size
+            except OSError:
+                tamano = 0
+            if posicion is None:  # al abrir: solo lo último
+                posicion = max(0, tamano - 6000)
+                cortada = posicion > 0
+            elif tamano < posicion:  # el registro empezó de nuevo (el viejo se guardó como bot.log.1)
+                posicion, cortada = 0, False
+            if tamano > posicion:
+                with open(LOG, "rb") as f:
+                    f.seek(posicion)
+                    datos = f.read()
+                posicion += len(datos)
+                if cortada:  # no empezar a mitad de una línea
+                    datos, cortada = datos.split(b"\n", 1)[-1], False
+                sys.stdout.write(datos.decode("utf-8", "replace"))
+                sys.stdout.flush()
+            if time.time() - comprobado > 20:
+                comprobado = time.time()
+                encendido = en_uso(PUERTO_VIGILANTE)
+                if not encendido and not avisado:
+                    print("\n  *** El bot NO está encendido. Cierra esta ventana y abre iniciar.bat\n")
+                avisado = not encendido
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    accion = sys.argv[1] if len(sys.argv) > 1 else ""
+    if accion == "--instalar":
+        instalar()
+    elif accion == "--detener":
+        detener()
+    elif accion == "--ver":
+        ver()
+    else:
+        vigilar(reemplazo=accion == "--reemplazo")

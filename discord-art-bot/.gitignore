@@ -3,3 +3,9 @@
 __pycache__/
 estado.json
 estado.tmp
+bot.log
+bot.log.1
+segundo_plano.json
+segundo_plano.tmp
+*.flag
+*.nuevo

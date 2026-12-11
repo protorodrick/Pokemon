@@ -67,7 +67,7 @@ try:  # Deno: YouTube lo necesita para entregar sus videos
 except Exception:
     DENO = shutil.which("deno")
 
-VERSION = "2026.12.11-6"
+VERSION = "2026.12.11-7"
 URL_VERSION = ("https://raw.githubusercontent.com/protorodrick/Pokemon/"
                "claude/discord-art-channel-images-perluq/discord-art-bot/bot.py")
 
@@ -116,6 +116,9 @@ HORAS_BUSCAR_VERSION = 6  # cada cuánto se revisa si hay una versión nueva del
 VERSION_REPARACION = 1  # al subirlo, el bot revisa una vez lo que publicó antes y corrige lo que quedó mal
 ARCHIVO_ESTADO = Path(__file__).with_name("estado.json")  # hasta dónde se revisó cada canal
 PUERTO_CANDADO = 47613  # para no abrir el bot dos veces a la vez
+SEGUNDO_PLANO = os.getenv("SOLO_ARTE_SEGUNDO_PLANO") == "1"  # lo abrió segundo_plano.py (sin ventana)
+ARCHIVO_CERRAR = Path(__file__).with_name("cerrar_bot.flag")  # segundo_plano.py lo crea para cerrar el bot
+PUERTO_SEGUNDO_PLANO = 47614  # el candado de segundo_plano.py
 TEXTO_REGLA = ("En este canal solo se pueden publicar **imágenes** (desde tu PC o la galería del celular) "
                "o **links** de publicaciones con imágenes, GIFs o videos. "
                "Los GIFs y videos solo se aceptan por link. 🎨")
@@ -606,10 +609,14 @@ class SoloArte(discord.Client):
         self.canales_ok: set[int] = set()
         self.primera_conexion = True
         self.tareas: set[asyncio.Task] = set()
+        self.ocupado = 0  # mensajes que se están revisando ahora mismo
+        self.cerrando = False
         self.turno_ffmpeg = asyncio.Semaphore(1)  # una conversión a la vez para no saturar la PC
 
     async def setup_hook(self):
         self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25), trust_env=True)
+        if SEGUNDO_PLANO:
+            self.en_segundo_plano(self.esperar_cierre())
 
     async def close(self):
         if self.http_session:
@@ -620,6 +627,18 @@ class SoloArte(discord.Client):
         tarea = asyncio.create_task(corrutina)
         self.tareas.add(tarea)  # guardar la referencia para que Python no la cancele a mitad
         tarea.add_done_callback(self.tareas.discard)
+
+    async def esperar_cierre(self):
+        """Solo en segundo plano: cuando segundo_plano.py pide cerrar el bot (para reiniciarlo, actualizarlo o
+        apagarlo), se cierra en cuanto termina lo que está publicando, para no dejar nada a medias. Lo que
+        llegue mientras tanto se arregla al volver. También se cierra si segundo_plano.py ya no está."""
+        while not ARCHIVO_CERRAR.exists() and segundo_plano_abierto():
+            await asyncio.sleep(2)
+        self.cerrando = True
+        log.info("Cerrando el bot%s...", " (termino primero lo que estoy publicando)" if self.ocupado else "")
+        while self.ocupado:
+            await asyncio.sleep(1)
+        await self.close()
 
     def marcar(self, mensaje_id: int):
         self.procesados[mensaje_id] = None
@@ -644,6 +663,9 @@ class SoloArte(discord.Client):
         self.revisar_acceso(avisar_problemas=True)
         if primera:
             print("\n  Escribe algo en un canal de arte para probar: cada mensaje que revise el bot aparecerá aquí abajo.\n")
+            if os.name == "nt" and not SEGUNDO_PLANO:
+                print("*** NUEVO: el bot puede funcionar solo, sin esta ventana y al prender la PC. Para activarlo,\n"
+                      "*** cierra esta ventana y abre actualizar.bat (una sola vez).\n")
         if LIMPIAR_HISTORIAL:
             self.en_segundo_plano(self.limpiar_historial())
 
@@ -711,8 +733,8 @@ class SoloArte(discord.Client):
         (y reintenta lo que falló) y, de vez en cuando, revisa si hay una versión nueva del bot."""
         ultima_busqueda = 0.0
         while not self.is_closed():
-            try:
-                if time.monotonic() - ultima_busqueda > HORAS_BUSCAR_VERSION * 3600 or not ultima_busqueda:
+            try:  # (en segundo plano, segundo_plano.py ya se encarga de actualizarlo solo)
+                if not SEGUNDO_PLANO and (time.monotonic() - ultima_busqueda > HORAS_BUSCAR_VERSION * 3600 or not ultima_busqueda):
                     ultima_busqueda = time.monotonic()
                     await self.buscar_actualizacion()
             except Exception:
@@ -748,6 +770,8 @@ class SoloArte(discord.Client):
             pendiente = False  # si un mensaje falló, la próxima revisión vuelve a empezar desde él
             despues = discord.Object(id=int(desde)) if desde else None
             async for m in canal.history(limit=None, after=despues, oldest_first=True):
+                if self.cerrando:
+                    break
                 revisados += 1
                 try:
                     resultado = await self.revisar(m, en_vivo=False)
@@ -782,6 +806,8 @@ class SoloArte(discord.Client):
         log.info("Revisando publicaciones anteriores del bot en #%s por si alguna quedó mal...", canal.name)
         limite, arregladas = canal.guild.filesize_limit, 0
         async for m in canal.history(limit=None, oldest_first=True):
+            if self.cerrando:
+                return  # se termina la próxima vez
             propio = m.webhook_id == wh.id or (m.author.id == self.user.id and not m.webhook_id)
             url = getattr(m.embeds[0].author, "url", None) if m.embeds else None
             if not propio or not m.attachments or not url:
@@ -828,7 +854,16 @@ class SoloArte(discord.Client):
 
     async def revisar(self, message: discord.Message, en_vivo: bool = True) -> bool | None:
         """Aplica las reglas a un mensaje. Devuelve True si lo cambió o lo borró, False si lo dejó como
-        estaba y None si algo falló y hay que reintentarlo en la próxima revisión."""
+        estaba y None si algo falló (o el bot se está cerrando) y hay que reintentarlo en la próxima revisión."""
+        if self.cerrando:
+            return None  # se revisa al volver a abrirse
+        self.ocupado += 1
+        try:
+            return await self.aplicar_reglas(message, en_vivo)
+        finally:
+            self.ocupado -= 1
+
+    async def aplicar_reglas(self, message: discord.Message, en_vivo: bool) -> bool | None:
         if message.guild is None or message.channel.id not in CANALES_ARTE:
             return False
         if message.pinned or message.id in self.procesados:
@@ -1729,6 +1764,18 @@ class SoloArte(discord.Client):
 _candado = None
 
 
+def segundo_plano_abierto() -> bool:
+    """¿Sigue funcionando segundo_plano.py? (tiene ocupado su puerto)"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", PUERTO_SEGUNDO_PLANO))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
+
+
 def otro_bot_abierto() -> bool:
     """Si el bot ya está corriendo en otra ventana, dos copias publicarían todo dos veces."""
     global _candado
@@ -1744,7 +1791,7 @@ def otro_bot_abierto() -> bool:
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)s  %(message)s")
     if otro_bot_abierto():
-        print("\n*** El bot ya está abierto en otra ventana. Ciérrala primero (solo debe haber una).\n")
+        print("\n*** El bot ya está funcionando (en segundo plano o en otra ventana): no hace falta abrirlo otra vez.\n")
         return
     rehacer = "*** Borra el archivo .env, vuelve a abrir iniciar.bat y pega el token con el botón 'Copy' + Ctrl+V.\n"
     if not TOKEN or TOKEN == "pega_aqui_el_token":

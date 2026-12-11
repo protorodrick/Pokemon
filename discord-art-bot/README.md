@@ -51,20 +51,30 @@ Cada cosa se sube **en su formato real**, para que al guardarla en cualquier dis
 4. Si falta algo (invitar al bot, activar MESSAGE CONTENT INTENT, token mal copiado), la ventana te dirá exactamente qué hacer y con qué link.
    Cuando veas `Vigilando #tu-canal — todo listo.` ya funciona.
 
-### En Mac / Linux
-Igual, pero ejecuta `./iniciar.sh` en la terminal.
+### El bot funciona solo (en segundo plano)
+Desde que abres `iniciar.bat` una vez, el bot funciona **sin ninguna ventana**:
+- **Arranca solo** cada vez que prendes la PC (al iniciar sesión en Windows). No tienes que abrir nada.
+- Si el bot se cierra o falla por cualquier motivo, **se vuelve a abrir solo** en unos segundos.
+- La ventana negra de `iniciar.bat` solo **muestra** lo que hace el bot: **puedes cerrarla** cuando quieras y el bot sigue funcionando. Para volver a verla, abre `iniciar.bat` otra vez (eso también reinicia el bot con lo último).
+- Mientras la PC esté **enchufada**, no se suspende sola por inactividad (la pantalla sí se apaga). Si no quieres eso, pon `EVITAR_SUSPENSION=no` en `.env`. Cerrar la tapa de una laptop o suspenderla a mano sí la duerme.
+- Con la PC **apagada** (o suspendida) el bot no puede funcionar, pero **no se pierde nada**: al volver, revisa todo lo que se publicó mientras tanto y lo arregla.
+- **Para apagar el bot de verdad**: doble clic en **`detener.bat`** (también deja de arrancar solo con Windows). Para encenderlo otra vez, abre `iniciar.bat`.
+- Todo lo que hace el bot queda guardado en el archivo `bot.log` de la carpeta.
 
-> ⚠️ El bot solo funciona **mientras esa ventana esté abierta**. Si quieren que esté encendido 24/7 sin dejar una PC prendida, ver el **Paso 5**.
+> ⚠️ La carpeta del bot debe quedarse donde está (si la mueves, abre `iniciar.bat` desde el lugar nuevo). Si quieren que funcione aunque esta PC esté apagada, ver el **Paso 5**.
+
+### En Mac / Linux
+Ejecuta `./iniciar.sh` en la terminal (ahí el bot funciona mientras esa terminal esté abierta).
 
 ### Canales de arte (solo el dueño del bot los decide)
 El bot **no tiene ningún comando** en Discord: ni los admins ni nadie del servidor pueden activarlo en otros canales ni cambiar cómo funciona. Los canales están escritos dentro del bot (`CANALES_FIJOS` en `bot.py`): **#arte** y **#arte-nsfw**. En cualquier otro canal o servidor el bot no hace nada. Si algún día quieres agregar otro canal, pon su ID en `CANALES_ARTE=` del archivo `.env` de tu PC (varios separados por comas) y reinicia el bot.
 
-**Si el canal es privado** (como #arte-nsfw), el bot necesita acceso: clic derecho en el canal → **Editar canal → Permisos → Añadir miembros o roles** → elige el bot → **Listo**. No hace falta reiniciar: el bot lo nota solo en unos 3 minutos y limpia el canal. Si le falta algo, la ventana negra te lo dice.
+**Si el canal es privado** (como #arte-nsfw), el bot necesita acceso: clic derecho en el canal → **Editar canal → Permisos → Añadir miembros o roles** → elige el bot → **Listo**. No hace falta reiniciar: el bot lo nota solo en unos 3 minutos y limpia el canal. Si le falta algo, la ventana de `iniciar.bat` te lo dice.
 
 ### Actualizar el bot
-**Es automático**: cada vez que abres `iniciar.bat`, primero baja la última versión del bot (tu token se conserva). Si no hay internet, usa la que ya tienes. Al conectarse, la ventana muestra la versión (`Bot Solo Arte versión ...`).
+**Es automático**: el bot busca la última versión solo (cada 6 horas, y cada vez que abres `iniciar.bat`) y se reinicia con ella. Tu token y tus ajustes se conservan. Si cambias algo en `.env`, el bot se reinicia solo para usarlo. Al conectarse, la ventana muestra la versión (`Bot Solo Arte versión ...`).
 
-Si tu ventana **no** dice "Buscando la ultima version del bot..." al abrir, tienes un `iniciar.bat` antiguo: cierra el bot y abre **`actualizar.bat`** una vez.
+Si al abrir `iniciar.bat` el bot sale en una ventana que **no** dice "puedes cerrar esta ventana", tienes un `iniciar.bat` antiguo: cierra esa ventana y abre **`actualizar.bat`** una vez.
 
 ## Paso 4 — Permisos del canal (recomendado)
 
@@ -88,7 +98,7 @@ Y en ese mismo canal, agrega el **rol del bot** con: Ver canal, Enviar mensajes,
 ## Paso 5 — Tenerlo encendido 24/7 (opcional)
 
 Cualquier sitio que corra Python sirve. Opciones comunes:
-- **Una PC o Raspberry Pi que siempre esté prendida** (gratis): solo deja corriendo `iniciar.bat` / `iniciar.sh`.
+- **Tu PC** (gratis): ya funciona solo mientras esté prendida (ver "El bot funciona solo"). Una Raspberry Pi o PC vieja siempre prendida sirve igual.
 - **Hosting de bots** (hay planes gratis o de ~1 USD/mes, ej. servicios de "Discord bot hosting" o un VPS pequeño): subes los archivos de esta carpeta, pones las variables `DISCORD_TOKEN` y `CANALES_ARTE` en su panel, y el comando de inicio es `python bot.py`.
 
 ---
@@ -104,9 +114,9 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 **Tweets +18 de X ("Age-restricted adult content")** — X solo muestra esos tweets a cuentas con sesión iniciada, así que ningún servicio público puede sacarlos y el bot borra el link avisando "X solo muestra ese tweet (+18) a cuentas con sesión iniciada". Si quieres que también funcionen (opcional):
 1. Usa una cuenta de X **secundaria** (no la principal), mayor de 18, con **Configuración → Privacidad y seguridad → Contenido que ves → "Mostrar contenido multimedia que pueda incluir material delicado"** activado.
 2. En la PC, abre **x.com en Chrome** con esa cuenta → presiona **F12** → pestaña **Application** (Aplicación) → a la izquierda **Cookies → https://x.com** → busca la fila **auth_token** y copia su **Value** (un texto de 40 letras y números).
-3. Cierra el bot. En la carpeta del bot, clic derecho en el archivo **`.env`** → **Abrir con → Bloc de notas**. Agrega al final una línea así (sin espacios) y guarda:
+3. En la carpeta del bot, clic derecho en el archivo **`.env`** → **Abrir con → Bloc de notas**. Agrega al final una línea así (sin espacios) y guarda:
    `X_AUTH_TOKEN=el_texto_que_copiaste`
-4. Abre `iniciar.bat`. La ventana debe decir **"cuenta de X para tweets +18: ✓"**.
+4. El bot se reinicia solo al guardar. Abre `iniciar.bat`: la ventana debe decir **"cuenta de X para tweets +18: ✓"**.
 
 ⚠️ El `auth_token` es como la contraseña de esa cuenta: **nunca se lo mandes a nadie** (tampoco por chat a Claude ni a otra IA). Queda solo en tu PC. Si cierras sesión en X desde ese navegador, el token deja de servir y la ventana te lo dirá: repite el paso 2.
 
@@ -118,12 +128,11 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 - **Instagram** bloquea mucho a los bots: el bot usa servicios públicos (kkinstagram, instagramez, ddinstagram…) y solo toma la **primera** imagen o video de un carrusel. A veces no consigue el nombre del autor y solo muestra "@cuenta · Instagram" o "Instagram". Si un día esos servicios dejan de funcionar, el link simplemente se borra.
 - **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter (y yt-dlp si ambos fallan); los tweets +18 necesitan `X_AUTH_TOKEN` (ver arriba). Los GIFs de X se publican como **.gif** de verdad; **TikTok** usa tikwm.com (videos sin marca de agua y carruseles de fotos) y yt-dlp de respaldo. Si un tweet cita a otro que tiene el arte, se usa el arte y el autor del tweet citado.
 - Si algo falla al publicar (p. ej. Discord no responde), el mensaje original **no se borra**: el bot lo reintenta en las siguientes revisiones (hasta 3 veces) sin publicar nada repetido.
-- Las páginas cambian seguido y a veces bloquean descargas (YouTube en especial). yt-dlp (y Deno, que YouTube necesita) se actualizan solos cada vez que abres `iniciar.bat`. Si de un link no se puede sacar nada, se borra y se avisa a la persona. Los videos de YouTube con restricción de edad piden iniciar sesión y no se pueden bajar.
+- Las páginas cambian seguido y a veces bloquean descargas (YouTube en especial). yt-dlp (y Deno, que YouTube necesita) se actualizan solos una vez al día y cada vez que abres `iniciar.bat`. Si de un link no se puede sacar nada, se borra y se avisa a la persona. Los videos de YouTube con restricción de edad piden iniciar sesión y no se pueden bajar.
 - **Videos largos**: con el límite normal de Discord (10 MB) caben unos **5 minutos** de video (comprimido). Con más mejoras (boosts) del servidor caben videos más largos. Si no cabe, se avisa a la persona.
-- Al encender, la ventana muestra la **versión** del bot y te avisa si hay una más nueva (cierra la ventana y vuelve a abrir `iniciar.bat`).
 - El límite de tamaño es el del servidor (10 MB sin mejoras, 50 MB con nivel 2, 100 MB con nivel 3). Los videos más pesados se comprimen; si son tan largos que no caben ni comprimidos, se omiten.
 - Convertir GIFs y comprimir videos usa la PC donde corre el bot, y puede tardar unos segundos.
 - A lo que ya se convirtió con versiones anteriores del bot no se le puede agregar el autor original, porque el link ya no existe. Tampoco se pueden recuperar los links de solo video que se borraron antes.
 - Los links y las imágenes con texto de mensajes **antiguos** se vuelven a publicar como imágenes **al final del canal** (Discord no permite ponerlas en su lugar original) y pierden las reacciones que tenían.
-- No abras el bot dos veces a la vez: si lo intentas, la segunda ventana te avisará y no arrancará.
-- Los moderadores también están sujetos a la regla (si necesitan escribir un anuncio ahí, apaguen el bot un momento).
+- Nunca hay dos copias del bot a la vez (publicarían todo dos veces): si ya está funcionando, abrirlo otra vez no crea otra.
+- Los moderadores también están sujetos a la regla (si necesitan escribir un anuncio ahí, apaguen el bot un momento con `detener.bat` y vuelvan a abrir `iniciar.bat` después; los mensajes fijados nunca se tocan).
