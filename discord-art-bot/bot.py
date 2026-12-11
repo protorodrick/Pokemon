@@ -10,7 +10,7 @@ En los canales de arte:
   * Cada cosa se sube en su formato: imágenes como imagen, GIFs como .gif y videos como .mp4.
   * Todo lo demás (texto, stickers, GIFs/videos subidos como archivo, encuestas...) se borra.
   * Al encenderse, aplica lo mismo a los mensajes anteriores. Los mensajes fijados no se tocan.
-  * Los administradores activan un canal escribiendo /solo-arte activar dentro de él.
+  * Los canales de arte se configuran solo aquí (CANALES_FIJOS) o en el archivo .env: no hay comandos en Discord.
 """
 
 import asyncio
@@ -31,7 +31,7 @@ from urllib.parse import quote, urljoin, urlparse
 
 import aiohttp
 import discord
-from discord import app_commands
+from discord import app_commands  # solo para quitar el comando de la versión anterior
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -52,7 +52,12 @@ def _si(valor: str | None, defecto: bool) -> bool:
 
 # ---------------------------------------------------------------- Configuración
 TOKEN = os.getenv("DISCORD_TOKEN", "").strip().strip("\"'").strip()
-CANALES_ENV = {int(x) for x in re.findall(r"\d{15,}", os.getenv("CANALES_ARTE", ""))}
+# Canales de arte. Solo el dueño del bot los cambia (aquí o en CANALES_ARTE del archivo .env).
+CANALES_FIJOS = {
+    1580745260013846668,  # #arte
+    1580747585595904040,  # #arte-nsfw
+}
+CANALES_ARTE = CANALES_FIJOS | {int(x) for x in re.findall(r"\d{15,}", os.getenv("CANALES_ARTE", ""))}
 PERMITIR_GIFS_SUBIDOS = _si(os.getenv("PERMITIR_GIFS"), False)  # archivos .gif subidos desde la PC
 VISTA_PREVIA_GENERICA = _si(os.getenv("VISTA_PREVIA_OTRAS_PAGINAS"), True)
 MOSTRAR_AUTOR_ORIGINAL = _si(os.getenv("MOSTRAR_AUTOR_ORIGINAL"), True)
@@ -127,7 +132,7 @@ def link_portal(app_id: str | None) -> str:
 
 def link_invitacion(app_id: str) -> str:
     return (f"https://discord.com/oauth2/authorize?client_id={app_id}"
-            f"&permissions={PERMISOS_BOT}&scope=bot+applications.commands")
+            f"&permissions={PERMISOS_BOT}&scope=bot")
 
 
 # ---------------------------------------------------------------- Datos
@@ -158,7 +163,6 @@ class Publicacion:
 
 # ---------------------------------------------------------------- Utilidades
 RE_URL = re.compile(r"https?://[^\s<>|]+", re.IGNORECASE)
-RE_COMANDO_TEXTO = re.compile(r"^\s*[/!]\s*solo-?arte\s+(activar|desactivar|estado)\s*$", re.IGNORECASE)
 RE_META = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
 RE_ATRIB = re.compile(r'([a-zA-Z:_-]+)\s*=\s*("([^"]*)"|\'([^\']*)\')')
 
@@ -375,9 +379,7 @@ def cargar_estado() -> dict:
         datos = {}
     if "revisado" not in datos:  # formato anterior: {canal: último mensaje revisado}
         datos = {"revisado": {k: v for k, v in datos.items() if str(k).isdigit()}}
-    datos.setdefault("canales", [])
-    datos.setdefault("desactivados", [])
-    return datos
+    return {"revisado": datos["revisado"]}
 
 
 def guardar_estado(estado: dict):
@@ -402,12 +404,11 @@ class SoloArte(discord.Client):
         self.ultimo_aviso: dict[int, float] = {}
         self.limpiando: set[int] = set()
         self.estado = cargar_estado()
-        self.comandos_sincronizados = False
+        self.comandos_borrados = False
         self.turno_ffmpeg = asyncio.Semaphore(1)  # una conversión a la vez para no saturar la PC
 
     async def setup_hook(self):
         self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25))
-        self.registrar_comandos()
 
     async def close(self):
         if self.http_session:
@@ -416,9 +417,7 @@ class SoloArte(discord.Client):
 
     # ------------------------------------------------------------ Canales de arte
     def canales_arte(self) -> set[int]:
-        activados = {int(c) for c in self.estado["canales"]}
-        desactivados = {int(c) for c in self.estado["desactivados"]}
-        return (CANALES_ENV | activados) - desactivados
+        return CANALES_ARTE
 
     def permisos_faltantes(self, canal: discord.TextChannel) -> list[str]:
         p = canal.permissions_for(canal.guild.me)
@@ -432,155 +431,43 @@ class SoloArte(discord.Client):
             ("Leer el historial de mensajes", p.read_message_history),
         ) if not ok]
 
-    # ------------------------------------------------------------ Comando /solo-arte
-    def activar_canal(self, canal: discord.TextChannel, limpiar: bool, quien: str) -> tuple[str, bool]:
-        """Marca el canal como de solo arte. Devuelve (texto de respuesta, si hay que limpiar ahora)."""
-        cid = str(canal.id)
-        if cid not in self.estado["canales"]:
-            self.estado["canales"].append(cid)
-        if cid in self.estado["desactivados"]:
-            self.estado["desactivados"].remove(cid)
-        if limpiar:
-            self.estado["revisado"].pop(cid, None)  # revisar todo el historial
-        else:  # empezar desde ahora
-            self.estado["revisado"][cid] = str(discord.utils.time_snowflake(discord.utils.utcnow()))
-        guardar_estado(self.estado)
-        log.info("Canal #%s (%s) activado por %s", canal.name, canal.guild.name, quien)
-        faltan = self.permisos_faltantes(canal)
-        texto = f"✅ **#{canal.name}** ahora es un canal de solo arte."
-        if faltan:
-            texto += f"\n⚠️ Pero al bot le faltan estos permisos en este canal: **{', '.join(faltan)}**."
-        elif limpiar:
-            texto += "\n🧹 Estoy aplicando las reglas a los mensajes anteriores (los fijados no se tocan)."
-        return texto, limpiar and not faltan
-
-    def desactivar_canal(self, canal, quien: str) -> str:
-        cid = str(canal.id)
-        if cid in self.estado["canales"]:
-            self.estado["canales"].remove(cid)
-        if int(cid) in CANALES_ENV and cid not in self.estado["desactivados"]:
-            self.estado["desactivados"].append(cid)
-        guardar_estado(self.estado)
-        log.info("Canal #%s desactivado por %s", canal.name, quien)
-        return f"Listo: **#{canal.name}** ya no es de solo arte."
-
-    def texto_estado(self, guild: discord.Guild) -> str:
-        canales = [c for c in (self.get_channel(i) for i in self.canales_arte())
-                   if c is not None and c.guild == guild]
-        if not canales:
-            return "Ningún canal de este servidor es de solo arte. Usa `/solo-arte activar` dentro del canal."
-        lineas = []
-        for c in canales:
-            faltan = self.permisos_faltantes(c)
-            lineas.append(f"• {c.mention}: " + (f"⚠️ faltan permisos: {', '.join(faltan)}" if faltan else "✅ funcionando"))
-        return "Canales de solo arte:\n" + "\n".join(lineas)
-
-    # ------------------------------------------------------------ Comando /solo-arte
-    def registrar_comandos(self):
-        grupo = app_commands.Group(
-            name="solo-arte", description="Configurar los canales de solo arte",
-            guild_only=True, default_permissions=discord.Permissions(manage_channels=True),
-        )
-
-        @grupo.command(name="activar", description="Convierte ESTE canal en un canal de solo arte")
-        @app_commands.describe(limpiar_mensajes_anteriores=(
-            "Aplicar también las reglas a los mensajes que ya están en el canal (los fijados no se tocan)"))
-        async def activar(interaction: discord.Interaction, limpiar_mensajes_anteriores: bool = True):
-            canal = interaction.channel
-            if not isinstance(canal, discord.TextChannel):
-                await interaction.response.send_message("Esto solo funciona en canales de texto.", ephemeral=True)
-                return
-            texto, limpiar_ya = self.activar_canal(canal, limpiar_mensajes_anteriores, interaction.user.display_name)
-            await interaction.response.send_message(texto, ephemeral=True)
-            if limpiar_ya:
-                asyncio.create_task(self.limpiar_canal(canal))
-
-        @grupo.command(name="desactivar", description="Este canal deja de ser de solo arte")
-        async def desactivar(interaction: discord.Interaction):
-            texto = self.desactivar_canal(interaction.channel, interaction.user.display_name)
-            await interaction.response.send_message(texto, ephemeral=True)
-
-        @grupo.command(name="estado", description="Ver qué canales de este servidor son de solo arte")
-        async def estado(interaction: discord.Interaction):
-            await interaction.response.send_message(self.texto_estado(interaction.guild), ephemeral=True)
-
-        self.tree.add_command(grupo)
-
-    async def comando_de_texto(self, message: discord.Message) -> bool:
-        """Por si "/solo-arte activar" se envió como mensaje normal (sin elegir el comando de la lista)."""
-        if message.guild is None or message.author.bot or message.webhook_id:
-            return False
-        m = RE_COMANDO_TEXTO.match(message.content or "")
-        if not m or not isinstance(message.channel, discord.TextChannel) or not isinstance(message.author, discord.Member):
-            return False
-        if not message.channel.permissions_for(message.author).manage_channels:
-            return False  # no es admin: se trata como un mensaje cualquiera
-        accion, canal = m.group(1).lower(), message.channel
-        limpiar_ya = False
-        if accion == "activar":
-            texto, limpiar_ya = self.activar_canal(canal, True, message.author.display_name)
-        elif accion == "desactivar":
-            texto = self.desactivar_canal(canal, message.author.display_name)
-        else:
-            texto = self.texto_estado(message.guild)
-        self.procesados.add(message.id)
-        await self.borrar(message)
-        try:
-            await canal.send(texto + "\n-# (este aviso se borra solo)", delete_after=20,
-                             allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException as e:
-            log.warning("No pude responder en #%s: %s", canal.name, e)
-        if limpiar_ya:
-            asyncio.create_task(self.limpiar_canal(canal))
-        return True
-
-    async def sincronizar_comandos(self, guild: discord.Guild):
-        self.tree.copy_global_to(guild=guild)
-        try:
-            await self.tree.sync(guild=guild)
-        except discord.Forbidden:
-            print(f"\n*** Para usar /solo-arte en el servidor '{guild.name}', abre este link y vuelve a autorizar el bot\n"
-                  f"*** (no hace falta sacarlo del servidor):\n    {link_invitacion(str(self.user.id))}\n")
-        except discord.HTTPException as e:
-            log.warning("No pude registrar /solo-arte en %s: %s", guild.name, e)
+    async def borrar_comandos_viejos(self):
+        """Quita de los servidores el comando /solo-arte de la versión anterior (ya no se usa)."""
+        for guild in self.guilds:
+            try:
+                if await self.tree.fetch_commands(guild=guild):
+                    self.tree.clear_commands(guild=guild)
+                    await self.tree.sync(guild=guild)
+                    log.info("Quité el comando /solo-arte de '%s' (ya no hace falta).", guild.name)
+            except discord.HTTPException:
+                pass
 
     # ------------------------------------------------------------ Arranque
     async def on_ready(self):
         log.info("Conectado como %s", self.user)
-        if not self.comandos_sincronizados:
-            self.comandos_sincronizados = True
-            for guild in self.guilds:
-                await self.sincronizar_comandos(guild)
+        if not self.comandos_borrados:
+            self.comandos_borrados = True
+            asyncio.create_task(self.borrar_comandos_viejos())
 
-        canales = self.canales_arte()
-        for cid in canales:
+        for cid in sorted(self.canales_arte()):
             canal = self.get_channel(cid)
-            if canal is None:
-                if self.get_guild(cid):
-                    print(f"\n*** {cid} es el ID de un SERVIDOR, no de un canal. Mejor escribe /solo-arte activar\n"
-                          "*** dentro del canal que quieras.\n")
-                else:
-                    print(f"\n*** No encuentro el canal {cid}: o el ID está mal copiado (¿le falta un número?),\n"
-                          "*** o el bot no está en ese servidor. Para agregarlo usa este link:\n"
-                          f"    {link_invitacion(str(self.user.id))}\n")
-                continue
-            faltan = self.permisos_faltantes(canal)
-            if faltan:
-                log.warning("En #%s (%s) al bot le faltan permisos: %s", canal.name, canal.guild.name, ", ".join(faltan))
+            faltan = self.permisos_faltantes(canal) if isinstance(canal, discord.TextChannel) else ["Ver canal"]
+            nombre = f"#{canal.name}" if canal else f"el canal {cid}"
+            if "Ver canal" in faltan:
+                print(f"\n*** El bot NO PUEDE VER {nombre}. Seguramente es un canal privado. Para arreglarlo, en Discord:\n"
+                      f"***   clic derecho en el canal → Editar canal → Permisos → 'Añadir miembros o roles'\n"
+                      f"***   → elige {self.user.name} → Listo. Luego cierra esta ventana y vuelve a abrir iniciar.bat\n")
+            elif faltan:
+                print(f"\n*** En {nombre} al bot le faltan estos permisos: {', '.join(faltan)}.\n"
+                      f"***   Clic derecho en el canal → Editar canal → Permisos → {self.user.name} → actívalos.\n")
             else:
-                log.info("Vigilando #%s (%s) — todo listo.", canal.name, canal.guild.name)
+                log.info("Vigilando %s (%s) — todo listo.", nombre, canal.guild.name)
 
         if not FFMPEG:
             log.warning("No encontré ffmpeg: los GIFs de Twitter y los videos grandes no se podrán convertir.")
-        print("\n  Para activar otro canal: escribe  /solo-arte activar  dentro de ese canal (hay que ser admin).")
-        print(f"  Para agregar el bot a otro servidor: {link_invitacion(str(self.user.id))}")
         print("\n  Escribe algo en un canal de arte para probar: cada mensaje que revise el bot aparecerá aquí abajo.\n")
         if LIMPIAR_HISTORIAL:
             asyncio.create_task(self.limpiar_historial())
-
-    async def on_guild_join(self, guild: discord.Guild):
-        log.info("El bot entró al servidor '%s'. Escribe /solo-arte activar en el canal de arte de ese servidor.", guild.name)
-        await self.sincronizar_comandos(guild)
 
     async def on_disconnect(self):
         log.warning("Se perdió la conexión con Discord. Reintentando...")
@@ -632,11 +519,6 @@ class SoloArte(discord.Client):
 
     # ------------------------------------------------------------ Eventos
     async def on_message(self, message: discord.Message):
-        try:
-            if await self.comando_de_texto(message):
-                return
-        except Exception:
-            log.exception("Error con el comando de texto")
         await self.revisar_seguro(message)
 
     async def on_message_edit(self, antes: discord.Message, despues: discord.Message):

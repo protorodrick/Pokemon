@@ -49,11 +49,10 @@ Igual, pero ejecuta `./iniciar.sh` en la terminal.
 
 > ⚠️ El bot solo funciona **mientras esa ventana esté abierta**. Si quieren que esté encendido 24/7 sin dejar una PC prendida, ver el **Paso 5**.
 
-### Activar más canales (o en otro servidor)
-1. Si el canal está en **otro servidor**, primero agrega el bot ahí con el link de invitación que aparece en la ventana negra al encenderlo.
-2. Dentro del canal, escribe **`/solo-arte`**, elige **activar** en la lista que aparece arriba del cuadro de texto y presiona Enter (hay que tener permiso de *Gestionar canales*). Si la lista no aparece y se envía como mensaje normal, también funciona: el bot lo reconoce, lo borra y activa el canal.
-   - Por defecto también limpia los mensajes que ya había. Si no quieres eso, elige `limpiar_mensajes_anteriores: False`.
-3. Otros comandos: **`/solo-arte estado`** (qué canales están activos y si les falta algún permiso) y **`/solo-arte desactivar`**.
+### Canales de arte
+Los canales los decide **solo el dueño del bot**; en Discord no hay comandos. Ya vienen puestos **#arte** y **#arte-nsfw** (`CANALES_FIJOS` en `bot.py`). Para agregar otro, pon su ID en `CANALES_ARTE=` del archivo `.env` (varios separados por comas) y reinicia el bot.
+
+**Si el canal es privado**, el bot necesita acceso: clic derecho en el canal → **Editar canal → Permisos → Añadir miembros o roles** → elige el bot → **Listo**. Si le falta algo, la ventana negra te lo dice al encender.
 
 ### Actualizar el bot
 Cierra la ventana del bot y haz doble clic en **`actualizar.bat`**: descarga la última versión (tu token se conserva) y vuelve a encender el bot.
@@ -87,7 +86,7 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 
 ## Preguntas frecuentes
 
-**¿Puedo usarlo en varios canales o servidores?** Sí: escribe `/solo-arte activar` dentro de cada canal. (También se pueden poner los IDs en `.env`: `CANALES_ARTE=111,222,333`.)
+**¿Puedo usarlo en varios canales o servidores?** Sí: pon los IDs en `.env` (`CANALES_ARTE=111,222,333`) y reinicia el bot. Si es otro servidor, primero agrega el bot ahí con el link de invitación del Paso 1.
 
 **¿Y si quiero permitir GIFs subidos como archivo?** Pon `PERMITIR_GIFS=si` en `.env`.
 
