@@ -12,7 +12,7 @@ cls
 echo.
 echo  PRIMERA VEZ: conectar esta laptop con tu servidor.
 echo.
-echo  1. Copia la IP de tu servidor: la que mostro Cloud Shell al final ("IP del servidor"),
+echo  1. Copia la IP de tu servidor: la que te mando el bot por mensaje privado,
 echo     o en Oracle Cloud: Menu - Compute - Instances - solo-arte - "Public IP address".
 set "IP="
 set /p "IP=     Pegala aqui y presiona Enter: "
@@ -86,7 +86,7 @@ goto menu
 %SSH% "sudo systemctl disable --now solo-arte && echo Listo: el bot del servidor esta apagado."
 if errorlevel 1 goto fallo
 del /q servidor.flag 2>nul
-echo  Para usar el bot en esta laptop otra vez, abre iniciar.bat
+echo  El bot vuelve a funcionar en esta laptop en unos segundos (si no, abre iniciar.bat).
 pause
 goto menu
 
@@ -94,7 +94,7 @@ goto menu
 %SSH% "sudo systemctl enable --now solo-arte && echo Listo: el bot del servidor esta encendido."
 if errorlevel 1 goto fallo
 type nul > servidor.flag
-if exist .venv\Scripts\python.exe .venv\Scripts\python.exe segundo_plano.py --detener
+echo  El bot de esta laptop se apaga solo en unos segundos (para no publicar todo dos veces).
 pause
 goto menu
 

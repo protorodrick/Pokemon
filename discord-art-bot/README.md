@@ -101,24 +101,25 @@ Y en ese mismo canal, agrega el **rol del bot** con: Ver canal, Enviar mensajes,
 
 ## Paso 5 — Servidor gratis 24/7 (Oracle Cloud)
 
-Con un servidor en internet, el bot funciona **siempre**, aunque tu laptop esté apagada. Usamos **Oracle Cloud "Always Free"**: un servidor de verdad, **gratis para siempre**, con procesador ARM, hasta 200 GB de disco y 10 TB de transferencia al mes. Es la opción gratuita más potente que existe hoy.
+Con un servidor en internet, el bot funciona **siempre**, aunque tu laptop esté apagada. Usamos **Oracle Cloud "Always Free"**: un servidor de verdad, **gratis para siempre**, con hasta 200 GB de disco y 10 TB de transferencia al mes. Es la opción gratuita más potente que existe hoy.
 
-> El servidor no se descarga: vive en internet (en Oracle). Tú solo haces **3 cosas**; todo lo demás (red, servidor, instalación, encender el bot) lo hace un script automático.
+> El servidor no se descarga: vive en internet (en Oracle). Tú solo haces **3 cosas, una sola vez**; todo lo demás lo hacen solos el script y tu laptop.
+
+**Lo difícil de Oracle:** casi nunca tiene libre un servidor gratis justo cuando lo pides ("Out of host capacity"). Por eso **tu laptop se encarga de esperar**: después del paso 3, sigue intentando crearlo sola cada 3 minutos (horas o días si hace falta) mientras el bot funciona normal en la laptop. Cuando lo consigue, instala el bot ahí, apaga el de la laptop y **te avisa por mensaje privado de Discord**. No tienes que volver a entrar a Oracle.
 
 ### 1) Crear la cuenta de Oracle (una sola vez, ~15 minutos)
 Esto lo tienes que hacer tú: Oracle verifica que eres una persona.
 1. Entra a **[signup.oraclecloud.com](https://signup.oraclecloud.com)** (o en [oracle.com/cloud/free](https://www.oracle.com/cloud/free/) → **Start for free**).
-2. Llena tus datos y verifica tu correo y teléfono. Te pedirá una **tarjeta de crédito o débito** solo para verificar: puede aparecer un cobro pequeño **temporal** que se devuelve solo. **No cobra nada** mientras no cambies tu cuenta a "Pay As You Go" (no lo hagas). No aceptan tarjetas prepagadas, virtuales ni de débito con PIN.
+2. Llena tus datos y verifica tu correo y teléfono. Te pedirá una **tarjeta de crédito o débito** solo para verificar: puede aparecer un cobro pequeño **temporal** que se devuelve solo. **No cobra nada** mientras no cambies tu cuenta a "Pay As You Go". No aceptan tarjetas prepagadas, virtuales ni de débito con PIN.
 3. **Región de inicio (Home Region):** elige la más cercana a ti. **No se puede cambiar después** (el servidor gratis solo se puede crear ahí).
 4. Espera el correo de Oracle que dice que tu cuenta está lista (a veces tarda unos minutos).
 
 Los primeros 30 días Oracle además te regala créditos de prueba; cuando terminan, todo lo que creamos sigue funcionando, porque es **Always Free** (gratis para siempre).
 
 ### 2) En la laptop: doble clic en `preparar_servidor.bat`
-Hace todo esto solo:
-- **Apaga el bot de la laptop** (para que no publique todo dos veces cuando el servidor se encienda).
-- **Copia** (como un Ctrl+C) **un comando** que lleva tu token, tus ajustes y hasta dónde ya revisó cada canal (así no repite nada).
+- **Copia** (como un Ctrl+C) **un comando** que lleva tu token, tus ajustes, hasta dónde ya revisó cada canal y una **llave** para que tu laptop pueda pedirle a Oracle el servidor.
 - **Abre** la página de Oracle ([cloud.oracle.com](https://cloud.oracle.com)).
+- El bot **sigue funcionando** en la laptop.
 
 ⚠️ Ese comando lleva tu token: pégalo **solo** en Cloud Shell (paso 3), en ningún otro lugar.
 
@@ -126,21 +127,28 @@ Hace todo esto solo:
 1. Inicia sesión.
 2. Arriba a la derecha, haz clic en el ícono de **herramientas para desarrolladores** (un cuadrito con `>_` o `</>`) → **Cloud Shell**. Abajo se abre una terminal negra (la primera vez tarda un minuto).
 3. Haz clic dentro de la terminal y pega con **Ctrl+V** (si no pega: **Ctrl+Shift+V** o clic derecho → **Pegar**; si el navegador pide permiso, acepta). Presiona **Enter**.
-4. Espera a que diga **LISTO** (unos 10 minutos). Puedes dejar la página abierta y hacer otra cosa.
+4. En 1 o 2 minutos dice **LISTO**. Cierra la página: ya terminaste.
 
-El script crea, solo con cosas **Always Free**: una red con salida a internet y un servidor **Ampere (ARM) de 1 OCPU y 1 GB** con Ubuntu 24.04; instala el bot con tu `.env` y comprueba que se conecte a Discord. Al final te muestra la **IP del servidor** (anótala para `servidor.bat`).
+El script crea, solo con cosas **Always Free**, la red del servidor con salida a internet, le da a tu laptop su llave, y le pasa los datos de tu cuenta (no son secretos) con un mensaje privado de Discord que el bot de la laptop lee y borra solo. El bot te escribe: *"Listo: tu laptop ya está buscando un servidor gratis libre en Oracle"*.
 
-- **"Oracle no tiene servidores gratis libres ahora"**: pasa seguido, no es un error tuyo. El script reintenta solo durante 15 minutos; si aun así no hay, más tarde (por ejemplo en unas horas o de noche) abre otra vez `preparar_servidor.bat` y pega de nuevo en Cloud Shell: sigue desde donde quedó, sin crear nada repetido. Mientras tanto, si quieres, abre `iniciar.bat` para que el bot siga funcionando en la laptop.
-- **¿Por qué tan poca memoria?** Oracle apaga los servidores gratis que parecen "sin usar" (procesador, red **y memoria** por debajo del 20 % durante 7 días). Con 1 GB, el bot usa más del 20 % de la memoria, así que nunca parece "sin usar". Le sobra: el instalador además le agrega 2 GB de memoria de intercambio.
-- **Volver a pegar el comando nunca estorba**: si el servidor ya existe, le manda tu `.env` de ahora y reinicia el bot. Sirve, por ejemplo, si el script te dijo que el token no era válido: lo corriges en `.env`, abres `preparar_servidor.bat` y pegas otra vez.
+Desde ahí, la laptop intenta primero un servidor **Ampere (ARM) de 1 OCPU y 1 GB**, y si no hay, uno **AMD "Micro" de 1 GB** (también gratis; convierte videos más lento), en todas las zonas de tu región. Cuando lo consigue:
+1. Te escribe *"¡Conseguí tu servidor gratis en Oracle!"* y apaga el bot de la laptop (para no publicar todo dos veces).
+2. El servidor instala el bot solo con tu `.env` (unos 10 minutos). Mientras tanto, lo que se envíe a los canales se arregla en cuanto el bot del servidor se conecta.
+3. Te escribe *"✅ El bot ya funciona en tu servidor de Oracle, las 24 horas"*. Desde ahí **la laptop puede dormirse o apagarse** cuando quieras (deja de evitar la suspensión sola).
+
+Si algo falla en la instalación, el bot vuelve solo a la laptop y te manda el error por mensaje privado.
+
+- **Mensaje "El bot no pudo mandarte un mensaje privado"**: en Discord, clic derecho en tu servidor → **Ajustes de privacidad** → activa **Mensajes directos**, y vuelve a pegar el comando.
+- **¿Por qué tan poca memoria?** Oracle apaga los servidores gratis que parecen "sin usar" (procesador, red **y memoria** por debajo del 20 % durante 7 días). Con 1 GB, el bot usa más del 20 % de la memoria, así que nunca parece "sin usar". Le sobra: el instalador además le agrega 2 GB de memoria de intercambio. Y si Oracle llegara a apagarlo, tu laptop lo vuelve a encender sola la próxima vez que esté prendida.
+- **Volver a pegar el comando nunca estorba**: si el servidor ya existe, le manda tu `.env` de ahora y reinicia el bot. Sirve, por ejemplo, para cambiar el token.
 
 ### 4) (Opcional) Manejar el servidor desde la laptop: `servidor.bat`
-La primera vez te pide la **IP del servidor** (la que mostró Cloud Shell al final; también está en Oracle → menú ☰ → Compute → Instances → `solo-arte` → *Public IP address*). La llave para entrar ya la creó `preparar_servidor.bat`. Después tiene un menú:
+Ya sabe la **IP del servidor** y tiene la llave para entrar (los guardó tu laptop al crearlo). Si alguna vez la pide, está en el mensaje privado del bot o en Oracle → menú ☰ → Compute → Instances → `solo-arte` → *Public IP address*. Tiene un menú:
 1. **Ver lo último que hizo el bot.**
 2. **Enviar los ajustes (.env) de esta laptop al servidor.** Cambias `.env` en la laptop como siempre (por ejemplo, para agregar `X_AUTH_TOKEN` o un canal) y lo envías; el bot del servidor se reinicia solo con lo nuevo.
 3. **Reiniciar** el bot del servidor.
-4. **Apagar** el bot del servidor, para volver a usar la laptop (después abre `iniciar.bat`).
-5. **Encender** el bot del servidor (y apagar el de la laptop).
+4. **Apagar** el bot del servidor, para volver a usar la laptop (el de la laptop se enciende solo).
+5. **Encender** el bot del servidor (el de la laptop se apaga solo).
 6. **Cambiar la IP** guardada.
 
 ### Qué hace el servidor solo
@@ -148,6 +156,7 @@ La primera vez te pide la **IP del servidor** (la que mostró Cloud Shell al fin
 - Se actualiza solo, igual que en la laptop: el bot cada 6 horas, yt-dlp cada día.
 - Si se corta internet o Discord, se reconecta solo y arregla lo pendiente.
 - Si abres `iniciar.bat` en la laptop por costumbre, te avisa que el bot está en el servidor (para no tener dos).
+- Mientras la laptop siga prendiendo de vez en cuando, revisa que el servidor siga encendido; si Oracle lo apagó, lo vuelve a encender y te avisa. Si el servidor dejara de existir, el bot vuelve solo a la laptop y busca otro.
 
 ### Diferencias honestas con la laptop
 - **YouTube** (y algunas otras páginas) a veces bloquean los servidores de internet. Si pasa, esos links se borran con el aviso de siempre. **X, Bluesky, TikTok, Instagram y pixiv** usan servicios que funcionan igual desde el servidor.
@@ -156,6 +165,7 @@ La primera vez te pide la **IP del servidor** (la que mostró Cloud Shell al fin
 
 ### Otras opciones
 - **Tu PC**: ya funciona sola mientras esté prendida (ver "El bot funciona solo").
+- **Otros "gratis"** que revisamos y no convienen: Google Cloud (su servidor gratis ahora cobra unos USD 3.65 al mes por la IP), y las páginas de "hosting gratis para bots" (poca memoria para convertir videos, hay que renovarlas a mano cada pocos días y tendrías que darles tu token).
 - **Cualquier servidor Linux** (otro proveedor, una Raspberry Pi, una PC vieja con Ubuntu): `sudo bash instalar_servidor.sh` instala todo igual. Antes, copia ahí tu `.env` en `/opt/solo-arte/.env`.
 
 ---

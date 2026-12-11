@@ -1,13 +1,18 @@
 #!/bin/bash
-# Crea en tu cuenta gratis de Oracle Cloud el servidor del bot "Solo Arte" y lo deja funcionando.
+# Prepara tu cuenta gratis de Oracle Cloud para el servidor del bot "Solo Arte".
 # Se ejecuta en Cloud Shell (la terminal de la página de Oracle) pegando el comando que copia
-# preparar_servidor.bat. Solo crea cosas "Always Free" (gratis para siempre): una red, y un servidor
-# Ampere de 1 OCPU y 1 GB (con 1 GB el bot usa más del 20 % de la memoria, así Oracle nunca lo
-# considera "sin usar" y no lo apaga). Si algo ya existe, lo reutiliza: se puede volver a pegar el
-# mismo comando sin problema: si el servidor ya existe, le manda tu .env nuevo y reinicia el bot.
+# preparar_servidor.bat. Solo crea cosas "Always Free" (gratis para siempre).
+#
+# Oracle casi nunca tiene libre un servidor gratis justo cuando uno lo pide, así que este script NO se
+# queda esperando: crea la red, le da a tu laptop una llave para pedirle a Oracle el servidor, y le manda
+# los datos de tu cuenta por un mensaje privado de Discord (no son secretos; la laptop lo lee y lo borra).
+# Desde ahí, tu laptop intenta crear el servidor sola cada pocos minutos hasta conseguirlo, lo instala y
+# te avisa (ver segundo_plano.py). Si el servidor ya existe, además le manda tu .env nuevo y reinicia el bot.
+# (Con el comando de versiones anteriores, sin la llave de la laptop, intenta crear el servidor desde aquí.)
 set -u
 INICIO_B64="${1:-}"  # el script que instala el bot en el servidor (lleva tu .env), en base64
 LLAVE_B64="${2:-}"   # la llave pública SSH de tu laptop (para servidor.bat), en base64
+API_B64="${3:-}"     # la llave pública con la que tu laptop le pide cosas a Oracle, en base64
 NOMBRE=solo-arte
 FORMA=VM.Standard.A1.Flex
 OCPUS=1
@@ -48,17 +53,8 @@ SSH="ssh -i $HOME/.ssh/solo_arte -o StrictHostKeyChecking=no -o UserKnownHostsFi
 
 ip_de() { oci compute instance list-vnics --instance-id "$1" --query 'data[0]."public-ip"' --raw-output 2>/dev/null; }
 
-# ¿Ya estaba creado?
-ID=$(oci compute instance list -c "$C" --display-name "$NOMBRE" \
-  --query "data[?\"lifecycle-state\"!='TERMINATED' && \"lifecycle-state\"!='TERMINATING'] | [0].id" --raw-output 2>/dev/null)
-EXISTIA=no
-if ! vacio "$ID"; then
-  EXISTIA=si
-  paso "Ya tienes un servidor llamado $NOMBRE: lo reviso."
-  oci compute instance action --instance-id "$ID" --action START --wait-for-state RUNNING >/dev/null 2>&1
-else
-  # 1) Red con salida a internet
-  paso "Preparando la red..."
+# 1) Red con salida a internet (si ya existe, se reutiliza)
+preparar_red() {
   VCN=$(oci network vcn list -c "$C" --display-name solo-arte-red --query 'data[0].id' --raw-output 2>/dev/null)
   if vacio "$VCN"; then
     VCN=$(oci network vcn create -c "$C" --cidr-block 10.0.0.0/16 --display-name solo-arte-red --dns-label soloarte \
@@ -79,10 +75,115 @@ else
     SUBRED=$(oci network subnet create -c "$C" --vcn-id "$VCN" --cidr-block 10.0.0.0/24 --display-name solo-arte-subred \
       --dns-label publica --wait-for-state AVAILABLE --query 'data.id' --raw-output 2>"$ERR") || fallar_oci "No pude crear la subred."
   fi
+}
+
+# 2) La llave de tu laptop y los datos de tu cuenta, para que la laptop cree el servidor sola
+conectar_laptop() {
+  paso "Conectando tu laptop con tu cuenta de Oracle..."
+  echo "$API_B64" | base64 -d > "$TMP/api.pem" 2>/dev/null; grep -q "BEGIN PUBLIC KEY" "$TMP/api.pem" \
+    || fallar "El codigo pegado esta incompleto. Abre preparar_servidor.bat otra vez y vuelve a pegar."
+  local config="${OCI_CLI_CONFIG_FILE:-/etc/oci/config}" usuario="${OCI_CS_USER_OCID:-}" region="${OCI_REGION:-}" huella ya respuesta
+  vacio "$usuario" && usuario=$(grep -m1 '^ *user *=' "$config" 2>/dev/null | cut -d= -f2 | tr -d ' ')
+  if vacio "$usuario" && [ "$(oci iam user list -c "$C" --all --query 'length(data)' --raw-output 2>/dev/null)" = 1 ]; then
+    usuario=$(oci iam user list -c "$C" --query 'data[0].id' --raw-output 2>/dev/null)
+  fi
+  vacio "$usuario" && fallar "No pude identificar tu usuario de Oracle. Mandame una captura de esta pantalla."
+  vacio "$region" && region=$(grep -m1 '^ *region *=' "$config" 2>/dev/null | cut -d= -f2 | tr -d ' ')
+  vacio "$region" && region=$(oci iam region-subscription list --tenancy-id "$C" \
+    --query 'data[?"is-home-region"] | [0]."region-name"' --raw-output 2>/dev/null)
+  vacio "$region" && fallar "No pude identificar la region de tu cuenta. Mandame una captura de esta pantalla."
+  huella=$(python3 -c 'import base64, hashlib, re, sys
+h = hashlib.md5(base64.b64decode(re.sub(r"-----[^-]+-----|\s", "", open(sys.argv[1]).read()))).hexdigest()
+print(":".join(h[i:i + 2] for i in range(0, 32, 2)))' "$TMP/api.pem")
+  ya=$(oci iam user api-key list --user-id "$usuario" --query "length(data[?fingerprint=='$huella'])" --raw-output 2>/dev/null)
+  if [ "$ya" != 1 ]; then
+    oci iam user api-key upload --user-id "$usuario" --key-file "$TMP/api.pem" >/dev/null 2>"$ERR" || {
+      grep -qiE 'limit|maximum' "$ERR" && fallar_oci "Tu usuario de Oracle ya tiene 3 llaves API (el maximo). Borra una que no uses en:
+      icono de tu perfil (arriba a la derecha) - Mi perfil - Claves API. Despues vuelve a pegar el comando."
+      fallar_oci "Oracle no acepto la llave de tu laptop (mensaje de arriba). Mandame una captura."
+    }
+  fi
+  # Los datos (no son secretos) van por un mensaje privado de Discord que el bot de tu laptop lee y borra
+  respuesta=$(python3 - "$TMP/inicio.sh" "$C" "$usuario" "$region" "$SUBRED" "$huella" "$(cat ~/.ssh/solo_arte.pub 2>/dev/null)" <<'PY'
+import base64, json, os, re, sys, urllib.error, urllib.request
+inicio, tenancy, user, region, subred, huella, llave_cs = sys.argv[1:8]
+api = os.environ.get("SOLO_ARTE_DISCORD_API") or "https://discord.com/api/v10"
+m = re.search(r"\(umask 077; echo '([A-Za-z0-9+/=]+)' \| base64 -d > \.env\)", open(inicio).read())
+token = None
+for linea in (base64.b64decode(m.group(1)).decode("utf-8", "replace").splitlines() if m else []):
+    clave, _, valor = linea.partition("=")
+    if clave.strip().lstrip("\ufeff") == "DISCORD_TOKEN":
+        token = valor.split("#")[0].strip().strip("\"'")
+if not token:
+    sys.exit(print("sintoken"))
+def pedir(metodo, ruta, cuerpo=None):
+    r = urllib.request.Request(api + ruta, method=metodo, data=json.dumps(cuerpo).encode() if cuerpo is not None else None,
+                               headers={"Authorization": "Bot " + token, "Content-Type": "application/json",
+                                        "User-Agent": "DiscordBot (https://github.com/protorodrick/Pokemon, 1)"})
+    with urllib.request.urlopen(r, timeout=30) as x:
+        return json.loads(x.read() or b"{}")
+datos = {"tenancy": tenancy, "user": user, "region": region, "subred": subred, "fingerprint": huella, "llave_cs": llave_cs}
+try:
+    app = pedir("GET", "/oauth2/applications/@me")
+    dueno = (app.get("team") or {}).get("owner_user_id") or app["owner"]["id"]
+    canal = pedir("POST", "/users/@me/channels", {"recipient_id": dueno})["id"]
+    pedir("POST", f"/channels/{canal}/messages", {"content": "\U0001F527 Datos de tu cuenta de Oracle para tu laptop (no son secretos: "
+          "tu laptop los lee y borra este mensaje sola).\n`SOLO-ARTE-ORACLE " + base64.b64encode(json.dumps(datos).encode()).decode() + "`"})
+    print("ok")
+except urllib.error.HTTPError as e:
+    cuerpo = e.read().decode("utf-8", "replace")
+    print("token" if e.code == 401 else "dm" if "50007" in cuerpo else f"error {e.code} {cuerpo[:200]}")
+except Exception as e:
+    print(f"error {e}")
+PY
+)
+  case "$respuesta" in
+    ok) ;;
+    sintoken|token) fallar "El token del bot de tu .env no funciona. Abre iniciar.bat en tu laptop (te pide el token si hace
+      falta), despues preparar_servidor.bat, y vuelve a pegar aqui." ;;
+    dm) fallar "El bot no pudo mandarte un mensaje privado de Discord. En Discord: clic derecho en tu servidor -
+      Ajustes de privacidad - activa \"Mensajes directos\". Despues vuelve a pegar el comando aqui (Ctrl+V y Enter)." ;;
+    *) fallar "No pude avisarle a tu laptop por Discord ($respuesta). Mandame una captura de esta pantalla." ;;
+  esac
+}
+
+# ¿Ya estaba creado?
+ID=$(oci compute instance list -c "$C" --display-name "$NOMBRE" \
+  --query "data[?\"lifecycle-state\"!='TERMINATED' && \"lifecycle-state\"!='TERMINATING'] | [0].id" --raw-output 2>/dev/null)
+EXISTIA=no
+vacio "$ID" || EXISTIA=si
+
+if ! vacio "$API_B64"; then
+  paso "Preparando la red del servidor..."
+  preparar_red
+  conectar_laptop
+  if [ "$EXISTIA" = no ]; then
+    echo
+    echo "  =========================================================="
+    echo "    LISTO: tu cuenta de Oracle quedo preparada."
+    echo "    Ya puedes cerrar esta pagina."
+    echo
+    echo "    Ahora tu laptop intenta crear el servidor sola, cada pocos"
+    echo "    minutos, hasta que Oracle tenga lugar (puede tardar horas o"
+    echo "    dias). Te avisara por mensaje privado de Discord cuando el"
+    echo "    bot ya funcione ahi. No tienes que hacer nada mas."
+    echo "  =========================================================="
+    echo
+    exit 0
+  fi
+fi
+
+if [ "$EXISTIA" = si ]; then
+  paso "Ya tienes un servidor llamado $NOMBRE: lo reviso."
+  oci compute instance action --instance-id "$ID" --action START --wait-for-state RUNNING >/dev/null 2>&1
+else
+  paso "Preparando la red..."
+  preparar_red
 
   # 2) Ubuntu 24.04 para procesadores Ampere (ARM)
   IMAGEN=$(oci compute image list -c "$C" --operating-system "Canonical Ubuntu" --operating-system-version "24.04" \
-    --shape "$FORMA" --sort-by TIMECREATED --sort-order DESC --query 'data[0].id' --raw-output 2>/dev/null)
+    --shape "$FORMA" --sort-by TIMECREATED --sort-order DESC --query "data[?!contains(\"display-name\", 'Minimal')] | [0].id" \
+    --raw-output 2>/dev/null)
   vacio "$IMAGEN" && fallar "No encontre Ubuntu 24.04 en tu region."
 
   # 3) El servidor (si Oracle no tiene servidores gratis libres en ese momento, se reintenta solo)

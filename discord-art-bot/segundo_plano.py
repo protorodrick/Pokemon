@@ -9,6 +9,8 @@ Mantiene el bot "Solo Arte" funcionando solo, en segundo plano (sin ventana que 
     la pantalla) y devuelve los ajustes de Windows como estaban al apagar el bot (EVITAR_SUSPENSION en .env).
   * Si el bot se quedó sin internet un rato, lo reconecta en cuanto el internet vuelve.
   * Todo lo que hace el bot queda en bot.log (iniciar.bat lo muestra en vivo).
+  * Si preparaste el servidor gratis de Oracle (preparar_servidor.bat), sigue intentando crearlo hasta que
+    Oracle tenga lugar, instala ahí el bot, apaga el de la laptop y te avisa por mensaje privado de Discord.
 
 iniciar.bat lo instala y lo enciende; detener.bat lo apaga. Uso directo:
   python segundo_plano.py             → vigila el bot (así lo arranca Windows, con pythonw.exe: sin ventana)
@@ -16,11 +18,12 @@ iniciar.bat lo instala y lo enciende; detener.bat lo apaga. Uso directo:
   python segundo_plano.py --detener   → apagarlo y quitar el inicio automático
   python segundo_plano.py --ver       → mostrar en vivo lo que hace el bot
   python segundo_plano.py --servicio  → igual que sin nada, pero en un servidor (systemd lo abre y lo reabre)
-  python segundo_plano.py --preparar-servidor → el script para crear el servidor (preparar_servidor.bat)
+  python segundo_plano.py --preparar-servidor → el comando que prepara tu cuenta de Oracle (preparar_servidor.bat)
 """
 
 import ast
 import base64
+import email.utils
 import hashlib
 import json
 import os
@@ -32,6 +35,8 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -153,12 +158,13 @@ def es_python_valido(datos: bytes) -> bool:
         return False
 
 
-def valor_env(nombre: str) -> str:
+def valor_env(nombre: str, minusculas: bool = True) -> str:
     try:
         for linea in (CARPETA / ".env").read_text(encoding="utf-8", errors="replace").splitlines():
             clave, _, valor = linea.partition("=")
             if clave.strip().lstrip("\ufeff") == nombre:
-                return valor.split("#")[0].strip().strip("\"'").lower()
+                valor = valor.split("#")[0].strip().strip("\"'")
+                return valor.lower() if minusculas else valor
     except OSError:
         pass
     return ""
@@ -403,6 +409,486 @@ def parar_bot(proceso: subprocess.Popen | None, motivo: str):
         CERRAR_BOT.unlink(missing_ok=True)
 
 
+# ---------------------------------------------------------------- Servidor gratis de Oracle: la laptop lo consigue sola
+# Oracle casi nunca tiene libres sus servidores gratis justo cuando uno los pide. Por eso preparar_servidor.bat y
+# Cloud Shell solo dejan lista tu cuenta (la red y una llave para esta laptop), y desde ahí este programa sigue
+# intentando crear el servidor cada pocos minutos (días, si hace falta) mientras el bot funciona en la laptop. Cuando
+# lo consigue: instala el bot ahí, apaga el de la laptop (para no publicar todo dos veces) y te avisa por mensaje
+# privado de Discord. Después revisa de vez en cuando que el servidor siga encendido (y si no, lo vuelve a encender).
+ORACLE = CARPETA / "oracle.json"  # datos de tu cuenta de Oracle (no son secretos) y en qué va el servidor
+LLAVE_API = CARPETA / "oracle_api.pem"  # la llave con la que esta laptop le pide cosas a Oracle (no la compartas)
+ESPERANDO_ORACLE = CARPETA / "esperando_oracle.flag"  # preparar_servidor.bat: esperar los datos de Cloud Shell
+IP_SERVIDOR = CARPETA / "servidor_ip.txt"  # (servidor.bat también la usa)
+LLAVE_SSH = CARPETA / "servidor.key"
+NOMBRE_SERVIDOR = "solo-arte"
+MARCA_DATOS = "SOLO-ARTE-ORACLE"  # así empiezan los datos que Cloud Shell le manda a la laptop
+URL_DISCORD = os.getenv("SOLO_ARTE_DISCORD_API") or "https://discord.com/api/v10"
+URL_ORACLE = os.getenv("SOLO_ARTE_OCI_URL")  # (solo para pruebas)
+FORMAS = (("VM.Standard.A1.Flex", "Ampere", {"ocpus": 1, "memoryInGBs": 1}),  # el mejor (y con 1 GB Oracle nunca
+          ("VM.Standard.E2.1.Micro", "AMD", None))                         # lo ve "sin usar"); si no hay, el AMD
+MINUTOS_BUSQUEDA = 3  # cada cuánto se intenta crear el servidor
+SEGUNDOS_ENTRE_ZONAS = 10  # (Oracle limita los pedidos seguidos)
+MINUTOS_INSTALACION = 30  # si el bot no se conecta en el servidor en este tiempo, sigue en la laptop
+MINUTOS_REVISION_SERVIDOR = 30
+_apagar_cazador = threading.Event()
+
+
+def huella_api(publica) -> str:
+    """La "huella" de la llave, como la muestra Oracle (aa:bb:cc...)."""
+    return ":".join(f"{b:02x}" for b in hashlib.md5(publica.export_key(format="DER")).digest())
+
+
+def llave_api(crear: bool = True):
+    """La llave para la API de Oracle (se crea una sola vez, solo para este bot). None si no se pudo."""
+    try:
+        from Cryptodome.PublicKey import RSA
+    except ImportError:
+        if not crear or not pip("pycryptodomex"):
+            return None
+        from Cryptodome.PublicKey import RSA
+    try:
+        if not LLAVE_API.exists():
+            if not crear:
+                return None
+            LLAVE_API.write_bytes(RSA.generate(2048).export_key())
+            if EN_WINDOWS:  # (solo tú puedes leerla)
+                subprocess.run(["icacls", str(LLAVE_API), "/inheritance:r", "/grant:r", f"{os.environ.get('USERNAME', '')}:F"],
+                               capture_output=True, creationflags=SIN_VENTANA)
+            else:
+                LLAVE_API.chmod(0o600)
+        return RSA.import_key(LLAVE_API.read_bytes())
+    except (OSError, ValueError):
+        return None
+
+
+class Oracle:
+    """Lo poco que esta laptop le pide a la API de Oracle, firmado con su llave (igual que la CLI oficial)."""
+
+    def __init__(self, cuenta: dict):
+        self.cuenta = cuenta
+        self.llave = llave_api(crear=False)
+        if self.llave is None:
+            raise OSError("falta la llave de Oracle (oracle_api.pem)")
+        self.id_llave = f"{cuenta['tenancy']}/{cuenta['user']}/{huella_api(self.llave.publickey())}"
+
+    def pedir(self, metodo: str, servicio: str, ruta: str, cuerpo=None, **consulta) -> tuple[int, object]:
+        """(código HTTP, respuesta). Código 0: sin internet."""
+        from Cryptodome.Hash import SHA256
+        from Cryptodome.Signature import pkcs1_15
+        base = URL_ORACLE or f"https://{servicio}.{self.cuenta['region']}.oraclecloud.com"
+        objetivo = "/20160918" + ruta + ("?" + urllib.parse.urlencode(consulta, quote_via=urllib.parse.quote) if consulta else "")
+        datos = json.dumps(cuerpo).encode() if cuerpo is not None else b""
+        cabeceras = {"date": email.utils.formatdate(usegmt=True), "host": urllib.parse.urlsplit(base).netloc}
+        firmadas = ["date", "(request-target)", "host"]
+        if metodo in ("POST", "PUT"):
+            cabeceras.update({"content-length": str(len(datos)), "content-type": "application/json",
+                              "x-content-sha256": base64.b64encode(hashlib.sha256(datos).digest()).decode()})
+            firmadas += ["content-length", "content-type", "x-content-sha256"]
+        texto = "\n".join(f"(request-target): {metodo.lower()} {objetivo}" if h == "(request-target)" else f"{h}: {cabeceras[h]}"
+                          for h in firmadas)
+        firma = base64.b64encode(pkcs1_15.new(self.llave).sign(SHA256.new(texto.encode()))).decode()
+        cabeceras["authorization"] = (f'Signature version="1",keyId="{self.id_llave}",algorithm="rsa-sha256",'
+                                      f'headers="{" ".join(firmadas)}",signature="{firma}"')
+        pedido = urllib.request.Request(base + objetivo, data=datos if metodo in ("POST", "PUT") else None, method=metodo,
+                                        headers={**cabeceras, "accept": "application/json", "user-agent": "solo-arte-bot"})
+        try:
+            with urllib.request.urlopen(pedido, timeout=60) as r:
+                return r.status, json.loads(r.read() or b"null")
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read() or b"null")
+            except ValueError:
+                return e.code, None
+        except Exception:
+            return 0, None
+
+
+def discord_api(metodo: str, ruta: str, datos=None):
+    """Un pedido a Discord con el token del bot (el mismo de .env). None si falló."""
+    token = valor_env("DISCORD_TOKEN", minusculas=False)
+    if not token:
+        return None
+    pedido = urllib.request.Request(URL_DISCORD + ruta, method=metodo,
+                                    data=json.dumps(datos).encode() if datos is not None else None,
+                                    headers={"Authorization": f"Bot {token}", "Content-Type": "application/json",
+                                             "User-Agent": "DiscordBot (https://github.com/protorodrick/Pokemon, 1)"})
+    try:
+        with urllib.request.urlopen(pedido, timeout=30) as r:
+            cuerpo = r.read()
+            return json.loads(cuerpo) if cuerpo else {}
+    except Exception:
+        return None
+
+
+def canal_del_dueno(datos: dict) -> str | None:
+    """El chat privado entre el bot y tú (el dueño del bot)."""
+    if datos.get("dm"):
+        return datos["dm"]
+    app = discord_api("GET", "/oauth2/applications/@me") or {}
+    dueno = (app.get("team") or {}).get("owner_user_id") or (app.get("owner") or {}).get("id")
+    canal = (discord_api("POST", "/users/@me/channels", {"recipient_id": dueno}) or {}).get("id") if dueno else None
+    if canal:
+        datos["dm"] = canal
+    return canal
+
+
+def avisar_dueno(datos: dict, texto: str):
+    registro.info(re.sub(r"[*`]", "", texto))
+    canal = canal_del_dueno(datos)
+    if canal:
+        discord_api("POST", f"/channels/{canal}/messages", {"content": texto})
+
+
+def leer_oracle() -> dict:
+    try:
+        datos = json.loads(ORACLE.read_text(encoding="utf-8"))
+        return datos if isinstance(datos, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def guardar_oracle(datos: dict):
+    try:
+        temporal = ORACLE.with_suffix(".tmp")
+        temporal.write_text(json.dumps(datos, indent=1), encoding="utf-8")
+        os.replace(temporal, ORACLE)
+    except OSError:
+        pass
+
+
+def servidor_confirmado() -> bool:
+    """¿De verdad hay un servidor con el bot (o se está instalando)? (servidor.flag solo no alcanza)"""
+    return leer_oracle().get("estado") in ("instalando", "listo") or IP_SERVIDOR.exists()
+
+
+def datos_de_cloud_shell(datos: dict) -> dict | None:
+    """Los datos de tu cuenta de Oracle que Cloud Shell le mandó a esta laptop por mensaje privado (el bot se
+    los manda a sí mismo en el chat contigo). Se borran al leerlos."""
+    canal = canal_del_dueno(datos)
+    yo = (discord_api("GET", "/users/@me") or {}).get("id")
+    if not canal or not yo:
+        return None
+    mia = huella_api(llave_api(crear=False).publickey()) if llave_api(crear=False) else None
+    encontrados = []
+    for m in discord_api("GET", f"/channels/{canal}/messages?limit=50") or []:
+        hallado = re.search(MARCA_DATOS + r" ([A-Za-z0-9+/=]{20,})", m.get("content") or "")
+        if not hallado or (m.get("author") or {}).get("id") != yo:
+            continue
+        try:
+            cuenta = json.loads(base64.b64decode(hallado.group(1)))
+        except ValueError:
+            continue
+        if not all(cuenta.get(k) for k in ("tenancy", "user", "region", "subred")) or cuenta.get("fingerprint") != mia:
+            continue  # (de otra laptop o de una llave vieja)
+        encontrados.append(cuenta)
+        discord_api("DELETE", f"/channels/{canal}/messages/{m['id']}")
+    return encontrados[0] if encontrados else None  # (los mensajes llegan del más nuevo al más viejo)
+
+
+def script_inicio() -> str:
+    """El script que instala el bot en el servidor al prenderse por primera vez, con tu .env y sabiendo hasta
+    dónde ya revisó cada canal (estado.json)."""
+    archivos = [(".env", CARPETA / ".env")] + [(n, CARPETA / n) for n in ("estado.json",) if (CARPETA / n).exists()]
+    lineas = ["#!/bin/bash",
+              "# Bot Solo Arte: instala el bot en este servidor. CONTIENE TU TOKEN: no lo compartas con nadie.",
+              "mkdir -p /opt/solo-arte && cd /opt/solo-arte || exit 1"]
+    for nombre, ruta in archivos:  # tu .env siempre gana; estado.json solo si el servidor aún no tiene uno
+        lineas.append(("(umask 077; " if nombre == ".env" else f"[ -s {nombre} ] || (")
+                      + f"echo '{base64.b64encode(ruta.read_bytes()).decode()}' | base64 -d > {nombre})")
+    lineas += ["chmod 600 .env",
+               "command -v curl >/dev/null || { apt-get -q -o DPkg::Lock::Timeout=900 update; "
+               "apt-get -q -o DPkg::Lock::Timeout=900 install -y curl; }",
+               f"curl -fsSL --retry 30 --retry-delay 10 -o /root/instalar_servidor.sh '{URL_BASE}/instalar_servidor.sh'",
+               "bash /root/instalar_servidor.sh >> /var/log/solo-arte-instalacion.log 2>&1", ""]
+    return "\n".join(lineas)
+
+
+def ssh_servidor(ip: str, comando: str, segundos: int = 90) -> tuple[int, str] | None:
+    """Ejecuta algo en el servidor (con servidor.key). None si esta PC no tiene ssh."""
+    try:
+        r = subprocess.run(["ssh", "-i", str(LLAVE_SSH), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
+                            "-o", f"UserKnownHostsFile={os.devnull}", "-o", "ConnectTimeout=15", "-o", "LogLevel=ERROR",
+                            f"ubuntu@{ip}", comando], capture_output=True, stdin=subprocess.DEVNULL, timeout=segundos,
+                           creationflags=SIN_VENTANA)
+        return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+    except FileNotFoundError:
+        return None
+    except Exception:
+        return 255, ""
+
+
+def revisar_instalacion(ip: str) -> tuple[str, str]:
+    """En qué va el bot en el servidor: conectado, error, aviso (le falta algo), sinacceso, sinssh o "" (aún no)."""
+    res = ssh_servidor(ip, "cat /var/log/solo-arte-instalacion.log 2>/dev/null; echo ===; "
+                           "tail -n 60 /opt/solo-arte/bot.log 2>/dev/null; echo ===; systemctl is-active solo-arte 2>/dev/null")
+    if res is None:
+        return "sinssh", ""
+    salida = res[1]
+    instalacion, _, resto = salida.partition("===")
+    log_bot, _, activo = resto.partition("===")
+    if "Conectado como" in log_bot and activo.strip().startswith("active"):
+        return "conectado", [x for x in log_bot.splitlines() if "Conectado como" in x][-1].strip()
+    errores = re.findall(r"^[0-9-]{10} [0-9:]{8}  ERROR.*$", instalacion, re.M)
+    if errores:
+        return "error", "\n".join(errores[-3:])
+    avisos = re.findall(r"^\*\*\* .*$", log_bot, re.M)
+    if avisos:
+        return "aviso", "\n".join(avisos[-6:])
+    if "Permission denied" in salida:
+        return "sinacceso", ""
+    return "", ""
+
+
+def ip_publica(o: Oracle, instancia: str) -> str | None:
+    _, conexiones = o.pedir("GET", "iaas", "/vnicAttachments", compartmentId=o.cuenta["tenancy"], instanceId=instancia)
+    for c in conexiones if isinstance(conexiones, list) else []:
+        if c.get("vnicId") and c.get("lifecycleState") == "ATTACHED":
+            _, vnic = o.pedir("GET", "iaas", f"/vnics/{c['vnicId']}")
+            if isinstance(vnic, dict) and vnic.get("publicIp"):
+                return vnic["publicIp"]
+    return None
+
+
+def imagen_ubuntu(o: Oracle, datos: dict, forma: str) -> str | None:
+    """Ubuntu 24.04 para esa clase de servidor (la normal, no la "Minimal"). Se busca una vez al día."""
+    guardadas = datos.setdefault("imagenes", {})
+    if guardadas.get(forma) and time.time() - datos.get("imagenes_fecha", 0) < 86400:
+        return guardadas[forma]
+    codigo, lista = o.pedir("GET", "iaas", "/images", compartmentId=o.cuenta["tenancy"], operatingSystem="Canonical Ubuntu",
+                            operatingSystemVersion="24.04", shape=forma, sortBy="TIMECREATED", sortOrder="DESC")
+    if codigo != 200 or not isinstance(lista, list):
+        return guardadas.get(forma)
+    normales = [i["id"] for i in lista if i.get("id") and "minimal" not in (i.get("displayName") or "").lower()]
+    if normales:
+        guardadas[forma], datos["imagenes_fecha"] = normales[0], time.time()
+    return guardadas.get(forma)
+
+
+def llaves_ssh_servidor(datos: dict) -> str:
+    llaves = []
+    publica = LLAVE_SSH.with_name("servidor.key.pub")
+    if publica.exists() or llave_ssh():
+        llaves.append(publica.read_text(encoding="utf-8", errors="replace").strip())
+    if datos["cuenta"].get("llave_cs"):
+        llaves.append(datos["cuenta"]["llave_cs"].strip())
+    return "\n".join(x for x in llaves if x.startswith("ssh-")) + "\n"
+
+
+def problema_de_oracle(datos: dict, clave: str, texto: str, horas: float = 24):
+    """Un aviso por mensaje privado, pero no más de uno cada tantas horas por el mismo problema."""
+    avisos = datos.setdefault("avisos", {})
+    if time.time() - avisos.get(clave, 0) > horas * 3600:
+        avisos[clave] = time.time()
+        avisar_dueno(datos, texto)
+
+
+def llave_rechazada(datos: dict):
+    datos.setdefault("sin_llave_desde", time.time())
+    datos["proximo"] = time.time() + 600
+    if time.time() - datos["sin_llave_desde"] > 3600:  # (una llave nueva puede tardar unos minutos en funcionar)
+        problema_de_oracle(datos, "llave", "⚠️ Oracle no acepta la llave de tu laptop. Abre **preparar_servidor.bat** y pega el "
+                                           "comando en Cloud Shell otra vez (sigue desde donde quedó).")
+
+
+def buscar_servidor(datos: dict):
+    """Una vuelta: ¿ya existe el servidor? Si no, se intenta crear (Ampere y, si no hay, AMD) en cada zona."""
+    o, c = Oracle(datos["cuenta"]), datos["cuenta"]
+    codigo, lista = o.pedir("GET", "iaas", "/instances", compartmentId=c["tenancy"], displayName=NOMBRE_SERVIDOR)
+    if codigo == 401:
+        return llave_rechazada(datos)
+    if codigo != 200:
+        datos["proximo"] = time.time() + (900 if codigo == 429 else 120)
+        return
+    datos.pop("sin_llave_desde", None)
+    vivos = [i for i in lista if i.get("lifecycleState") not in ("TERMINATED", "TERMINATING")] if isinstance(lista, list) else []
+    if vivos:  # (p. ej. lo creó Cloud Shell, o se creó justo cuando esta laptop se apagó)
+        return empezar_instalacion(datos, vivos[0]["id"], None)
+    if not datos.get("zonas"):
+        _, zonas = o.pedir("GET", "identity", "/availabilityDomains", compartmentId=c["tenancy"])
+        datos["zonas"] = [z["name"] for z in zonas if z.get("name")] if isinstance(zonas, list) else []
+        if not datos["zonas"]:
+            datos["proximo"] = time.time() + 300
+            return
+    if not datos.get("buscando_desde"):
+        datos["buscando_desde"] = time.time()
+        registro.info(f"Buscando un servidor gratis libre en Oracle (se intenta cada {MINUTOS_BUSQUEDA} minutos; "
+                      "puede tardar horas o días). Mientras tanto el bot sigue funcionando en esta laptop.")
+    bloqueadas, ultimo_error, primero = datos.setdefault("bloqueadas", {}), None, True
+    inicio = script_inicio()
+    for forma, nombre, configuracion in FORMAS:
+        imagen = imagen_ubuntu(o, datos, forma)
+        for zona in datos["zonas"]:
+            if not imagen or bloqueadas.get(f"{forma} {zona}", 0) > time.time():
+                continue
+            if not primero and _apagar_cazador.wait(SEGUNDOS_ENTRE_ZONAS):
+                return
+            primero = False
+            datos["intentos"] = datos.get("intentos", 0) + 1
+            codigo, r = o.pedir("POST", "iaas", "/instances", {
+                "availabilityDomain": zona, "compartmentId": c["tenancy"], "displayName": NOMBRE_SERVIDOR, "shape": forma,
+                **({"shapeConfig": configuracion} if configuracion else {}),
+                "sourceDetails": {"sourceType": "image", "imageId": imagen, "bootVolumeSizeInGBs": 50},
+                "createVnicDetails": {"subnetId": c["subred"], "assignPublicIp": True},
+                "metadata": {"ssh_authorized_keys": llaves_ssh_servidor(datos),
+                             "user_data": base64.b64encode(inicio.encode()).decode()}})
+            if codigo == 200 and isinstance(r, dict) and r.get("id"):
+                return empezar_instalacion(datos, r["id"], nombre)
+            mensaje = (r or {}).get("message", "") if isinstance(r, dict) else ""
+            if codigo == 401:
+                return llave_rechazada(datos)
+            if codigo == 429:  # Oracle pide ir más despacio
+                datos["espera"] = min(1800, max(300, datos.get("espera", 0) * 2))
+                datos["proximo"] = time.time() + datos["espera"]
+                return
+            if codigo == 0:  # sin internet
+                datos["proximo"] = time.time() + 120
+                return
+            if "capacity" not in mensaje.lower():  # (no es "no hay lugar": otra cosa que no se arregla sola enseguida)
+                bloqueadas[f"{forma} {zona}"] = time.time() + 3600
+                ultimo_error = f"{codigo} {mensaje}".strip()
+                if codigo == 404:
+                    datos.pop("imagenes", None)
+                registro.info(f"Oracle no dejó crear el servidor {nombre} en la zona {zona.split(':')[-1]}: {ultimo_error}")
+    datos["espera"], datos["proximo"] = 0, time.time() + MINUTOS_BUSQUEDA * 60
+    if ultimo_error and all(bloqueadas.get(f"{f} {z}", 0) > time.time() for f, _, _ in FORMAS for z in datos["zonas"]):
+        problema_de_oracle(datos, "bloqueado", f"⚠️ Oracle no deja crear el servidor: `{ultimo_error[:300]}`\nSigo intentando "
+                           "cada hora. Si acabas de crear la cuenta, es normal las primeras horas; si sigue así mañana, "
+                           "mándale una captura de este mensaje a Claude.")
+    if time.time() - datos.get("resumen", 0) > 6 * 3600:
+        datos["resumen"] = time.time()
+        registro.info(f"Oracle todavía no tiene servidores gratis libres ({datos['intentos']} intentos). Sigo intentando...")
+
+
+def empezar_instalacion(datos: dict, instancia: str, nombre: str | None):
+    datos.update(estado="instalando", id=instancia, ip=None, desde=time.time(), proximo=time.time() + 30)
+    for clave in ("bloqueadas", "buscando_desde", "espera", "sin_llave_desde"):
+        datos.pop(clave, None)
+    EN_SERVIDOR.touch()  # el bot de esta laptop se apaga: si no, publicaría todo dos veces
+    if nombre:
+        avisar_dueno(datos, f"🎉 ¡Conseguí tu servidor gratis en Oracle ({nombre})! Estoy instalando el bot ahí "
+                            "(unos 10 minutos). Mientras tanto el bot de tu laptop se apaga, para no publicar todo dos veces.")
+    else:
+        registro.info("Tu servidor de Oracle ya existe: reviso que el bot funcione ahí (el de esta laptop se apaga "
+                      "mientras tanto, para no publicar todo dos veces).")
+
+
+def instalacion_fallida(datos: dict, texto: str):
+    """El bot vuelve a la laptop (y se apaga el del servidor, si llegó a encenderse)."""
+    if datos.get("ip"):
+        ssh_servidor(datos["ip"], "sudo systemctl disable --now solo-arte")
+    datos.update(estado="fallo", proximo=0)
+    EN_SERVIDOR.unlink(missing_ok=True)
+    avisar_dueno(datos, texto + "\nEl bot sigue funcionando en tu laptop. Mándale una captura de este mensaje a Claude.")
+
+
+def revisar_nuevo_servidor(datos: dict):
+    """El servidor ya existe: esperar a que encienda y a que el bot se conecte ahí."""
+    o = Oracle(datos["cuenta"])
+    codigo, servidor = o.pedir("GET", "iaas", f"/instances/{datos['id']}")
+    datos["proximo"] = time.time() + 20
+    if codigo == 404 or (isinstance(servidor, dict) and servidor.get("lifecycleState") in ("TERMINATED", "TERMINATING")):
+        EN_SERVIDOR.unlink(missing_ok=True)
+        datos.update(estado="buscando", id=None, proximo=0)
+        return
+    if codigo != 200 or not isinstance(servidor, dict):
+        return llave_rechazada(datos) if codigo == 401 else None
+    if servidor.get("lifecycleState") == "STOPPED":
+        o.pedir("POST", "iaas", f"/instances/{datos['id']}", action="START")
+    if servidor.get("lifecycleState") != "RUNNING":
+        return
+    datos["ip"] = datos.get("ip") or ip_publica(o, datos["id"])
+    if not datos["ip"]:
+        return
+    IP_SERVIDOR.write_text(datos["ip"] + "\n", encoding="utf-8")
+    estado, detalle = revisar_instalacion(datos["ip"])
+    minutos = (time.time() - datos.get("desde", time.time())) / 60
+    if estado == "conectado":
+        datos.update(estado="listo", proximo=time.time() + MINUTOS_REVISION_SERVIDOR * 60)
+        avisar_dueno(datos, "✅ **El bot ya funciona en tu servidor de Oracle, las 24 horas.** Tu laptop ya no tiene que "
+                            f"estar prendida: puede dormirse o apagarse cuando quieras.\n`{detalle}`\n"
+                            f"(IP del servidor: {datos['ip']}; servidor.bat ya la tiene puesta.)")
+    elif estado == "error":
+        instalacion_fallida(datos, f"⚠️ El servidor de Oracle se creó, pero la instalación del bot falló:\n```{detalle[:1500]}```")
+    elif estado == "aviso":
+        instalacion_fallida(datos, f"⚠️ El bot del servidor no pudo conectarse:\n```{detalle[:1500]}```")
+    elif estado in ("sinacceso", "sinssh") and minutos > 15:  # no se puede revisar desde aquí: se da por hecho
+        datos.update(estado="listo", proximo=time.time() + MINUTOS_REVISION_SERVIDOR * 60)
+        avisar_dueno(datos, "✅ Tu servidor de Oracle está creado y el bot debería estar funcionando ahí (no pude revisarlo "
+                            "desde la laptop). Si el bot no aparece en línea en Discord, abre iniciar.bat.")
+    elif minutos > MINUTOS_INSTALACION:
+        instalacion_fallida(datos, f"⚠️ El bot no terminó de instalarse en tu servidor de Oracle en {MINUTOS_INSTALACION} minutos.")
+
+
+def vigilar_servidor(datos: dict):
+    """Ya funciona: de vez en cuando se revisa que el servidor siga encendido (Oracle puede apagar los gratis)."""
+    datos["proximo"] = time.time() + MINUTOS_REVISION_SERVIDOR * 60
+    o = Oracle(datos["cuenta"])
+    codigo, servidor = o.pedir("GET", "iaas", f"/instances/{datos['id']}")
+    if codigo == 401:
+        return llave_rechazada(datos)
+    datos.pop("sin_llave_desde", None)
+    estado = servidor.get("lifecycleState") if isinstance(servidor, dict) else None
+    if codigo == 404 or estado in ("TERMINATED", "TERMINATING"):
+        datos.update(estado="buscando", id=None, ip=None, proximo=0)
+        IP_SERVIDOR.unlink(missing_ok=True)
+        EN_SERVIDOR.unlink(missing_ok=True)
+        avisar_dueno(datos, "⚠️ Tu servidor de Oracle ya no existe. El bot vuelve a funcionar en tu laptop y busco otro "
+                            "servidor gratis.")
+    elif estado == "STOPPED":
+        o.pedir("POST", "iaas", f"/instances/{datos['id']}", action="START")
+        avisar_dueno(datos, "🔌 Tu servidor de Oracle estaba apagado (Oracle a veces apaga los gratis): lo volví a encender. "
+                            "El bot vuelve a funcionar ahí en un par de minutos.")
+
+
+def paso_cazador():
+    """Lo que toque ahora: leer los datos de Cloud Shell, buscar el servidor, revisar la instalación o vigilarlo."""
+    datos = leer_oracle()
+    if ESPERANDO_ORACLE.exists():
+        try:
+            edad = time.time() - ESPERANDO_ORACLE.stat().st_mtime
+        except OSError:
+            edad = 0
+        if edad > 14 * 86400:
+            ESPERANDO_ORACLE.unlink(missing_ok=True)
+        elif time.time() >= datos.get("leer_dm", 0):
+            datos["leer_dm"] = time.time() + (15 if edad < 7200 else 300)
+            cuenta = datos_de_cloud_shell(datos)
+            if cuenta:
+                ESPERANDO_ORACLE.unlink(missing_ok=True)
+                seguir = datos.get("estado") in ("instalando", "listo") and (datos.get("cuenta") or {}).get("tenancy") == cuenta["tenancy"]
+                datos.update(cuenta=cuenta, proximo=0)
+                for clave in ("zonas", "imagenes", "bloqueadas", "avisos", "sin_llave_desde", "espera"):
+                    datos.pop(clave, None)
+                if not seguir:
+                    datos.update(estado="buscando", id=None, ip=None, intentos=0)
+                    avisar_dueno(datos, "🔎 **Listo: tu laptop ya está buscando un servidor gratis libre en Oracle.** Puede "
+                                        "tardar horas o días (Oracle libera lugares de vez en cuando). No tienes que hacer nada: "
+                                        "el bot sigue funcionando en tu laptop mientras tanto, y te aviso aquí cuando el servidor "
+                                        "esté listo.")
+            guardar_oracle(datos)
+    if not datos.get("cuenta") or time.time() < datos.get("proximo", 0):
+        return
+    estado = datos.get("estado")
+    if estado == "buscando":
+        buscar_servidor(datos)
+    elif estado == "instalando":
+        revisar_nuevo_servidor(datos)
+    elif estado == "listo":
+        vigilar_servidor(datos)
+    else:
+        return
+    guardar_oracle(datos)
+
+
+def cazador():
+    while not _apagar_cazador.wait(15):
+        try:
+            paso_cazador()
+        except Exception:
+            registro.info("Error con el servidor de Oracle:\n" + traceback.format_exc())
+            _apagar_cazador.wait(300)
+
+
 def vigilar(reemplazo: bool = False, servicio: bool = False):
     """El vigilante: mantiene el bot abierto, actualizado y con la configuración al día. Como servicio (en un
     servidor), systemd lo abre al prender y lo vuelve a abrir; al apagar el servidor lo cierra en orden."""
@@ -419,6 +905,8 @@ def vigilar(reemplazo: bool = False, servicio: bool = False):
         return  # ya hay otro funcionando
     if servicio:  # en el servidor lo enciende y apaga systemd (servidor.bat), nunca detener.bat
         DETENER.unlink(missing_ok=True)
+    else:  # en la laptop: conseguir el servidor de Oracle (si lo preparaste) y vigilarlo
+        threading.Thread(target=cazador, daemon=True).start()
     registro.info(f"Funcionando en segundo plano (carpeta {CARPETA}).")
     estado = cargar_estado()
     propia = huella(ESTE)
@@ -426,7 +914,8 @@ def vigilar(reemplazo: bool = False, servicio: bool = False):
     modo_puesto, energia_revisada = None, 0.0
     while True:
         try:
-            modo = modo_suspension()
+            en_servidor = not servicio and EN_SERVIDOR.exists()  # el bot funciona en el servidor de Oracle
+            modo = "no" if en_servidor else modo_suspension()  # (entonces la laptop puede dormirse como siempre)
             mantener_despierta(modo)
             if modo != modo_puesto or time.time() - energia_revisada > MINUTOS_ENERGIA * 60:
                 modo_puesto, energia_revisada = modo, time.time()
@@ -440,6 +929,7 @@ def vigilar(reemplazo: bool = False, servicio: bool = False):
                 propia = huella(ESTE)
                 if es_python_valido(ESTE.read_bytes()):
                     parar_bot(proceso, "Actualizando el programa que mantiene el bot encendido...")
+                    _apagar_cazador.set()
                     yo.close()
                     if not servicio:  # (como servicio, systemd lo vuelve a abrir solo, ya con la versión nueva)
                         lanzar_segundo_plano("--reemplazo")
@@ -448,6 +938,12 @@ def vigilar(reemplazo: bool = False, servicio: bool = False):
                 estado["busqueda"] = time.time()
                 guardar_estado(estado)
                 buscar_actualizacion()
+            if en_servidor:  # aquí no se abre (publicaría todo dos veces); si se quita servidor.flag, vuelve solo
+                if proceso is not None:
+                    parar_bot(proceso, "El bot ahora funciona en tu servidor de Oracle: lo apago en esta laptop.")
+                    proceso, espera_hasta, fallos_seguidos = None, 0.0, 0
+                time.sleep(5)
+                continue
 
             if proceso is not None and proceso.poll() is None:  # el bot está funcionando
                 if REINICIAR.exists():
@@ -492,18 +988,19 @@ def vigilar(reemplazo: bool = False, servicio: bool = False):
         except Exception:
             registro.info("Error en el vigilante:\n" + traceback.format_exc())
         time.sleep(5)
+    _apagar_cazador.set()
     mantener_despierta("no")
     yo.close()
 
 
 # ---------------------------------------------------------------- Comandos de iniciar.bat / detener.bat
 def instalar() -> int:
-    if EN_SERVIDOR.exists():
+    if EN_SERVIDOR.exists() and servidor_confirmado():
         print("\n  *** El bot ahora funciona en tu SERVIDOR. Si también lo enciendes en esta laptop, publicará todo\n"
               "  *** dos veces. Para volver a usar la laptop, primero apaga el del servidor (servidor.bat, opción 4).\n")
         if input("  ¿Encenderlo de todas formas en esta laptop? Escribe S y presiona Enter (o solo Enter para no): ").strip().lower() not in ("s", "si", "sí"):
             return 3
-        EN_SERVIDOR.unlink(missing_ok=True)
+    EN_SERVIDOR.unlink(missing_ok=True)
     DETENER.unlink(missing_ok=True)
     try:
         if inicio_automatico(True):
@@ -603,61 +1100,53 @@ def llave_ssh() -> Path | None:
 
 
 def preparar_servidor() -> int:
-    """Apaga el bot de esta laptop y copia al portapapeles UN comando para Cloud Shell (la terminal de la
-    página de Oracle) que crea el servidor gratis e instala ahí el bot con tus mismos ajustes (.env) y
-    sabiendo hasta dónde ya revisó cada canal (estado.json). Ver crear_servidor_oracle.sh."""
+    """Copia al portapapeles UN comando para Cloud Shell (la terminal de la página de Oracle). Ese comando deja
+    lista tu cuenta: la red del servidor y una llave para que esta laptop pueda pedirle a Oracle que lo cree.
+    Desde ahí, esta laptop sigue intentando sola hasta conseguirlo (ver "Servidor gratis de Oracle" arriba).
+    El bot de la laptop sigue funcionando mientras tanto. Ver crear_servidor_oracle.sh."""
     env = CARPETA / ".env"
     if not env.exists() or "pega_aqui_el_token" in env.read_text(encoding="utf-8", errors="replace"):
         print("\n  *** Todavía no tienes el token en .env: abre iniciar.bat primero.\n")
         return 1
-    if en_uso(PUERTO_VIGILANTE):
-        print("\n  Apagando el bot de esta laptop (el servidor lo reemplaza; así no publica todo dos veces)...")
-        detener()
-    if en_uso(PUERTO_BOT):
-        print("\n  *** El bot sigue abierto en una ventana: ciérrala y vuelve a abrir preparar_servidor.bat\n")
+    llave = llave_api()
+    if llave is None:
+        print("\n  *** No pude crear la llave para Oracle (falta un componente de Python). Revisa tu internet,\n"
+              "  *** abre iniciar.bat una vez y luego otra vez preparar_servidor.bat\n")
         return 1
-    try:
-        inicio_automatico(False)
-    except OSError:
-        pass
-    # El script que instala el bot en el servidor al prenderse por primera vez
-    archivos = [(".env", env)] + [(n, CARPETA / n) for n in ("estado.json",) if (CARPETA / n).exists()]
-    lineas = ["#!/bin/bash",
-              "# Bot Solo Arte: instala el bot en este servidor. CONTIENE TU TOKEN: no lo compartas con nadie.",
-              "mkdir -p /opt/solo-arte && cd /opt/solo-arte || exit 1"]
-    for nombre, ruta in archivos:  # tu .env siempre gana; estado.json solo si el servidor aún no tiene uno
-        lineas.append(("(umask 077; " if nombre == ".env" else f"[ -s {nombre} ] || (")
-                      + f"echo '{base64.b64encode(ruta.read_bytes()).decode()}' | base64 -d > {nombre})")
-    lineas += ["chmod 600 .env",
-               f"curl -fsSL --retry 30 --retry-delay 10 -o /root/instalar_servidor.sh '{URL_BASE}/instalar_servidor.sh'",
-               "bash /root/instalar_servidor.sh >> /var/log/solo-arte-instalacion.log 2>&1", ""]
-    inicio = base64.b64encode("\n".join(lineas).encode()).decode()
+    inicio = base64.b64encode(script_inicio().encode()).decode()
     publica = llave_ssh()
-    llave = base64.b64encode(publica.read_bytes()).decode() if publica else ""
+    ssh = base64.b64encode(publica.read_bytes()).decode() if publica else ""
+    api = base64.b64encode(llave.publickey().export_key()).decode()
     # UNA línea para Cloud Shell (empieza con espacio y borra el historial: así tu token no queda guardado ahí)
-    comando = f" bash <(curl -fsSL {URL_BASE}/crear_servidor_oracle.sh) '{inicio}' '{llave}'; history -c"
+    comando = f" bash <(curl -fsSL {URL_BASE}/crear_servidor_oracle.sh) '{inicio}' '{ssh}' '{api}'; history -c"
     if EN_WINDOWS:
         subprocess.run(["clip"], input=comando.encode("ascii"), creationflags=SIN_VENTANA, check=True)
         os.startfile("https://cloud.oracle.com/")
     else:
         print(comando)
-    EN_SERVIDOR.touch()
+    ESPERANDO_ORACLE.touch()  # el bot de la laptop espera los datos que le mande Cloud Shell
+    if EN_SERVIDOR.exists() and not servidor_confirmado():
+        EN_SERVIDOR.unlink(missing_ok=True)  # (de una versión anterior: todavía no hay servidor)
+    if not en_uso(PUERTO_VIGILANTE) and not en_uso(PUERTO_BOT):  # el bot de la laptop sigue (o vuelve a) funcionar
+        DETENER.unlink(missing_ok=True)
+        try:
+            inicio_automatico(True)
+        except OSError:
+            pass
+        lanzar_segundo_plano()
     print("\n  ==================================================================\n"
-          "   ✓ El comando para crear tu servidor está COPIADO. Ahora, en la página de\n"
-          "     Oracle que se acaba de abrir (https://cloud.oracle.com):\n\n"
+          "   ✓ El comando está COPIADO. En la página de Oracle que se acaba de abrir\n"
+          "     (https://cloud.oracle.com):\n\n"
           "     1. Inicia sesión con tu cuenta de Oracle.\n"
           "     2. Arriba a la derecha, haz clic en el ícono de herramientas para\n"
           "        desarrolladores (un cuadrito con  >_  o  </> ) y elige \"Cloud Shell\".\n"
-          "        Abajo se abre una terminal negra (la primera vez tarda un minuto).\n"
-          "     3. Haz clic dentro de la terminal y pega con Ctrl+V (si no pega: Ctrl+Shift+V\n"
-          "        o clic derecho → Pegar; si el navegador pide permiso, acepta).\n"
-          "        Luego presiona Enter.\n"
-          "     4. Espera a que diga LISTO (unos 10 minutos). No hace falta hacer nada más.\n\n"
-          "   Si dice que Oracle no tiene servidores gratis libres, más tarde abre otra vez\n"
-          "   preparar_servidor.bat y pega de nuevo: sigue desde donde quedó.\n\n"
+          "     3. Haz clic dentro de la terminal negra y pega con Ctrl+V (si no pega:\n"
+          "        Ctrl+Shift+V o clic derecho → Pegar). Luego presiona Enter.\n"
+          "     4. Cuando diga LISTO (1 o 2 minutos), cierra la página. Eso es todo.\n\n"
+          "   Desde ahí, tu laptop sigue intentando sola crear el servidor (aunque Oracle\n"
+          "   tarde horas o días en tener lugar) y te avisa por mensaje privado de Discord\n"
+          "   cuando el bot ya funcione ahí. Mientras tanto, el bot sigue en tu laptop.\n\n"
           "   El comando lleva tu token: pégalo SOLO ahí.\n"
-          "   El bot de esta laptop quedó apagado. Si al final no creas el servidor, abre\n"
-          "   iniciar.bat para volver a encenderlo aquí.\n"
           "  ==================================================================\n")
     return 0
 

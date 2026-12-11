@@ -12,3 +12,7 @@ segundo_plano.tmp
 servidor.key
 servidor_ip.txt
 servidor.key.pub
+
+oracle.json
+oracle.tmp
+oracle_api.pem
