@@ -39,6 +39,7 @@ if not exist .venv (
 )
 call .venv\Scripts\activate.bat
 pip install -q --disable-pip-version-check -r requirements.txt
+pip install -q --disable-pip-version-check -U "yt-dlp[default]"
 echo.
 echo  Iniciando el bot... (deja esta ventana abierta mientras quieras que funcione)
 echo.

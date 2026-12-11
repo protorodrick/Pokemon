@@ -1,18 +1,22 @@
 # 🎨 Bot "Solo Arte" para Discord
 
-Convierte uno o varios canales (en uno o varios servidores) en **galerías de solo arte**:
+Convierte los canales de arte (ya vienen puestos **#arte** y **#arte-nsfw**) en **galerías de solo arte**:
 
 | Lo que alguien envía al canal | Qué pasa |
 |---|---|
 | Imágenes subidas desde la PC o la galería del celular | ✅ Se quedan tal cual |
-| Link de **X/Twitter**, **Instagram**, **TikTok** o cualquier página (botón "Compartir") | 🔄 Se borra el link y aparecen **solo las imágenes, GIFs y videos** del post, con el nombre y la foto de quien lo compartió. Debajo sale un recuadro con la **foto y el nombre del autor original (OP)**: al hacer clic, Discord pregunta si quieres abrir la publicación original |
+| Link de **X/Twitter**, **Instagram**, **TikTok**, **Bluesky**, **pixiv**, **YouTube**, **Reddit** o cualquier página con botón "Compartir" | 🔄 Se borra el link y aparecen **solo las imágenes, GIFs y videos** del post, con el nombre y la foto de quien lo compartió. Debajo sale un recuadro con la **foto y el nombre del autor original (OP)** y su cuenta, sin link ni texto del post: al hacer clic en el nombre, Discord pregunta si quieres abrir la publicación original |
+| Link dentro de `\|\|spoiler\|\|` | 🔄 Igual, pero las imágenes/videos salen ocultos como spoiler |
 | Imagen + texto | 🔄 Se queda la imagen, se quita el texto |
 | Texto, stickers, encuestas, y GIFs o videos **subidos como archivo** | ❌ Se borra, y el bot avisa a la persona con una mención en el canal (que se borra sola a los 8 segundos) y por mensaje privado. Los GIFs y videos solo se aceptan **por link** |
 | GIFs de reacción (botón GIF de Discord, Tenor, Giphy) | ❌ Se borran |
 | Reacciones a las imágenes | ✅ Funcionan normal |
-| Mensajes que ya estaban en el canal, o enviados mientras el bot estaba apagado | 🧹 Al encender el bot se revisan y se les aplican las mismas reglas (los mensajes **fijados** nunca se tocan) |
+| Mensajes que ya estaban en el canal, o enviados mientras el bot estaba apagado | 🧹 Al encender el bot (y luego cada 3 minutos) se revisan y se les aplican las mismas reglas. Los mensajes **fijados** nunca se tocan: fija lo que quieras conservar (reglas, anuncios) |
 
-Cada cosa se sube **en su formato real**, para que al guardarla en cualquier dispositivo quede en su categoría: imágenes como `.jpg`/`.png`, GIFs como `.gif` de verdad (los "GIF" de Twitter son videos: el bot los convierte a `.gif`) y videos como `.mp4`. Si un video pesa más de lo que permite el servidor, el bot lo comprime.
+Cada cosa se sube **en su formato real**, para que al guardarla en cualquier dispositivo (PC, Android, iPhone) quede en su categoría:
+- **Imágenes** → `.jpg` / `.png` (las `.webp` / `.avif` se pasan a `.png`; si pesan demasiado, a `.jpg`).
+- **GIFs** → `.gif` de verdad. Los "GIF" de Twitter, Bluesky e Imgur en realidad son videos: el bot los convierte a `.gif`. Un `.webp` animado también pasa a `.gif`. Si un GIF pesa demasiado, se achica pero **sigue siendo `.gif`** (nunca se sube un GIF como video).
+- **Videos** → `.mp4` (H.264 + AAC, el formato que abre cualquier dispositivo). Los `.webm`, `.mov`, HEVC, etc. se convierten, y si pesan más de lo que permite el servidor, se comprimen.
 
 > ¿Por qué hace falta un bot? Discord **no tiene** una opción de "solo imágenes": si das permiso de escribir, se puede escribir texto. El bot borra todo lo que no sea imagen y convierte los links en imágenes.
 
@@ -26,8 +30,9 @@ Cada cosa se sube **en su formato real**, para que al guardarla en cualquier dis
    - Baja hasta **Privileged Gateway Intents** y activa **MESSAGE CONTENT INTENT**. Guarda cambios.
 3. En el menú izquierdo entra a **OAuth2** → **URL Generator**:
    - En *Scopes* marca **bot**.
-   - En *Bot Permissions* marca: **View Channels**, **Send Messages**, **Attach Files**, **Read Message History**, **Manage Messages**, **Manage Webhooks**.
+   - En *Bot Permissions* marca: **View Channels**, **Send Messages**, **Attach Files**, **Embed Links**, **Read Message History**, **Manage Messages**, **Manage Webhooks**.
    - Copia la URL de abajo, ábrela en el navegador y elige tu servidor. ¡El bot ya está dentro!
+4. (Recomendado) De vuelta en **Bot**, desactiva **Public Bot** y guarda: así solo tú puedes agregar el bot a servidores.
 
 ## Paso 2 — Copiar el ID del canal
 
@@ -40,7 +45,8 @@ Cada cosa se sube **en su formato real**, para que al guardarla en cualquier dis
 1. Instala **Python** desde https://www.python.org/downloads/ (en el instalador marca ✅ **Add Python to PATH**).
 2. Descarga esta carpeta `discord-art-bot` (en GitHub: botón verde **Code → Download ZIP**, y descomprime).
 3. Haz doble clic en **`iniciar.bat`**. La primera vez te pedirá el **token**: pégalo con clic derecho (o Ctrl+V) y presiona Enter.
-   El ID del canal de arte ya viene puesto (`CANALES_ARTE` en `.env.example`); si cambia, edítalo en el archivo `.env`.
+   Los canales **#arte** y **#arte-nsfw** ya vienen puestos en el bot; no hay que configurar nada más.
+   La primera vez también descarga lo necesario para convertir GIFs y videos (ffmpeg y yt-dlp); tarda un par de minutos.
 4. Si falta algo (invitar al bot, activar MESSAGE CONTENT INTENT, token mal copiado), la ventana te dirá exactamente qué hacer y con qué link.
    Cuando veas `Vigilando #tu-canal — todo listo.` ya funciona.
 
@@ -49,10 +55,10 @@ Igual, pero ejecuta `./iniciar.sh` en la terminal.
 
 > ⚠️ El bot solo funciona **mientras esa ventana esté abierta**. Si quieren que esté encendido 24/7 sin dejar una PC prendida, ver el **Paso 5**.
 
-### Canales de arte
-Los canales los decide **solo el dueño del bot**; en Discord no hay comandos. Ya vienen puestos **#arte** y **#arte-nsfw** (`CANALES_FIJOS` en `bot.py`). Para agregar otro, pon su ID en `CANALES_ARTE=` del archivo `.env` (varios separados por comas) y reinicia el bot.
+### Canales de arte (solo el dueño del bot los decide)
+El bot **no tiene ningún comando** en Discord: ni los admins ni nadie del servidor pueden activarlo en otros canales ni cambiar cómo funciona. Los canales están escritos dentro del bot (`CANALES_FIJOS` en `bot.py`): **#arte** y **#arte-nsfw**. En cualquier otro canal o servidor el bot no hace nada. Si algún día quieres agregar otro canal, pon su ID en `CANALES_ARTE=` del archivo `.env` de tu PC (varios separados por comas) y reinicia el bot.
 
-**Si el canal es privado**, el bot necesita acceso: clic derecho en el canal → **Editar canal → Permisos → Añadir miembros o roles** → elige el bot → **Listo**. Si le falta algo, la ventana negra te lo dice al encender.
+**Si el canal es privado** (como #arte-nsfw), el bot necesita acceso: clic derecho en el canal → **Editar canal → Permisos → Añadir miembros o roles** → elige el bot → **Listo**. No hace falta reiniciar: el bot lo nota solo en unos 3 minutos y limpia el canal. Si le falta algo, la ventana negra te lo dice.
 
 ### Actualizar el bot
 Cierra la ventana del bot y haz doble clic en **`actualizar.bat`**: descarga la última versión (tu token se conserva) y vuelve a encender el bot.
@@ -86,11 +92,11 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 
 ## Preguntas frecuentes
 
-**¿Puedo usarlo en varios canales o servidores?** Sí: pon los IDs en `.env` (`CANALES_ARTE=111,222,333`) y reinicia el bot. Si es otro servidor, primero agrega el bot ahí con el link de invitación del Paso 1.
+**¿Puedo usarlo en más canales o servidores?** Sí, pero solo tú (el dueño) puedes: pon los IDs en `.env` (`CANALES_ARTE=111,222,333`) y reinicia el bot. Si es otro servidor, primero agrega el bot ahí con el link de invitación del Paso 1.
 
 **¿Y si quiero permitir GIFs subidos como archivo?** Pon `PERMITIR_GIFS=si` en `.env`.
 
-**¿Funciona con otras páginas además de X e Instagram?** Sí: para cualquier link (Bluesky, Pixiv, Tumblr, DeviantArt...) usa la imagen o el video de vista previa de la página. Si no quieres eso, pon `VISTA_PREVIA_OTRAS_PAGINAS=no`. Links de Tenor/Giphy siempre se borran.
+**¿Funciona con otras páginas además de X e Instagram?** Sí. **Bluesky** (imágenes en tamaño completo, videos y GIFs), **pixiv** (imagen completa), y los videos de **YouTube, Reddit, Tumblr, Vimeo** y cientos de páginas más (con yt-dlp, videos de hasta 15 minutos que quepan en Discord). Para cualquier otra página usa la imagen o el video de su vista previa (lo mismo que mostraría Discord). Si no quieres eso, pon `VISTA_PREVIA_OTRAS_PAGINAS=no`. Links de Tenor/Giphy (GIFs de reacción) siempre se borran.
 
 **¿Puedo quitar el recuadro del autor original?** Sí: `MOSTRAR_AUTOR_ORIGINAL=no` en `.env`.
 
@@ -98,8 +104,8 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 
 **Limitaciones conocidas**
 - **Instagram** bloquea mucho a los bots: el bot usa servicios públicos (kkinstagram, instagramez, ddinstagram…) y solo toma la **primera** imagen o video de un carrusel. A veces no consigue el nombre del autor y solo muestra "@cuenta · Instagram" o "Instagram". Si un día esos servicios dejan de funcionar, el link simplemente se borra.
-- **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter; **TikTok** usa tikwm.com (videos sin marca de agua y carruseles de fotos).
-- **YouTube** y otras páginas cuyos videos no se pueden descargar: el link se borra.
+- **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter (y yt-dlp si ambos fallan); **TikTok** usa tikwm.com (videos sin marca de agua y carruseles de fotos) y yt-dlp de respaldo. Si un tweet cita a otro que tiene el arte, se usa el arte y el autor del tweet citado.
+- Las páginas cambian seguido y a veces bloquean descargas (YouTube en especial). yt-dlp se actualiza solo cada vez que abres `iniciar.bat`. Si de un link no se puede sacar nada, se borra y se avisa a la persona.
 - El límite de tamaño es el del servidor (10 MB sin mejoras, 50 MB con nivel 2, 100 MB con nivel 3). Los videos más pesados se comprimen; si son tan largos que no caben ni comprimidos, se omiten.
 - Convertir GIFs y comprimir videos usa la PC donde corre el bot, y puede tardar unos segundos.
 - A lo que ya se convirtió con versiones anteriores del bot no se le puede agregar el autor original, porque el link ya no existe. Tampoco se pueden recuperar los links de solo video que se borraron antes.
