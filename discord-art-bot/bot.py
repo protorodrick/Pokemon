@@ -13,11 +13,14 @@ En los canales configurados:
 import asyncio
 import base64
 import io
+import json
 import logging
 import os
 import re
+import socket
 import time
 from html import unescape
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
@@ -39,11 +42,18 @@ CANALES_ARTE = {int(x) for x in re.findall(r"\d{15,}", os.getenv("CANALES_ARTE",
 PERMITIR_GIFS = _si(os.getenv("PERMITIR_GIFS"), False)
 VISTA_PREVIA_GENERICA = _si(os.getenv("VISTA_PREVIA_OTRAS_PAGINAS"), True)
 AVISAR_POR_MD = _si(os.getenv("AVISAR_POR_MENSAJE_DIRECTO"), True)
+AVISO_EN_CANAL = _si(os.getenv("AVISO_EN_CANAL"), True)
+SEGUNDOS_AVISO = int(float(os.getenv("SEGUNDOS_AVISO", "8")))
+LIMPIAR_HISTORIAL = _si(os.getenv("LIMPIAR_HISTORIAL"), True)
 LIMITE_BYTES = int(float(os.getenv("LIMITE_MB", "10")) * 1024 * 1024)
 
 NOMBRE_WEBHOOK = "Solo Arte"
 MAX_LINKS_POR_MENSAJE = 5
 MAX_ARCHIVOS_POR_ENVIO = 10  # límite de Discord
+ARCHIVO_ESTADO = Path(__file__).with_name("estado.json")  # hasta dónde se revisó cada canal
+PUERTO_CANDADO = 47613  # para no abrir el bot dos veces a la vez
+TEXTO_REGLA = ("En este canal solo se pueden publicar **imágenes** (desde tu PC o la galería del celular) "
+               "o links de publicaciones que tengan imágenes. 🎨")
 
 UA_NAVEGADOR = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -163,6 +173,7 @@ class SoloArte(discord.Client):
         self.webhooks: dict[int, discord.Webhook] = {}
         self.procesados: set[int] = set()
         self.ultimo_aviso: dict[int, float] = {}
+        self.limpiando = False
 
     async def setup_hook(self):
         self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
@@ -203,6 +214,39 @@ class SoloArte(discord.Client):
                 log.info("Vigilando #%s (%s) — todo listo.", canal.name, canal.guild.name)
 
         print("\n  Escribe algo en el canal de arte para probar: cada mensaje que revise el bot aparecerá aquí abajo.\n")
+        if LIMPIAR_HISTORIAL and not self.limpiando:
+            asyncio.create_task(self.limpiar_historial())
+
+    # ------------------------------------------------------------ Limpieza de mensajes anteriores
+    async def limpiar_historial(self):
+        """Aplica las reglas a los mensajes enviados antes (o mientras el bot estaba apagado)."""
+        self.limpiando = True
+        try:
+            estado = cargar_estado()
+            for cid in CANALES_ARTE:
+                canal = self.get_channel(cid)
+                if canal is None:
+                    continue
+                desde = estado.get(str(cid))
+                log.info("Revisando los mensajes anteriores de #%s%s...", canal.name,
+                         "" if desde else " (primera vez: todo el historial, puede tardar)")
+                revisados = arreglados = 0
+                despues = discord.Object(id=int(desde)) if desde else None
+                async for m in canal.history(limit=None, after=despues, oldest_first=True):
+                    revisados += 1
+                    try:
+                        if await self.revisar(m, en_vivo=False):
+                            arreglados += 1
+                    except Exception:
+                        log.exception("Error revisando un mensaje antiguo de %s", m.author)
+                    estado[str(cid)] = str(m.id)
+                    if revisados % 50 == 0:
+                        guardar_estado(estado)
+                guardar_estado(estado)
+                log.info("Limpieza de #%s terminada: %d mensaje(s) revisados, %d arreglado(s) ✓",
+                         canal.name, revisados, arreglados)
+        finally:
+            self.limpiando = False
 
     async def on_disconnect(self):
         log.warning("Se perdió la conexión con Discord. Reintentando...")
@@ -226,16 +270,24 @@ class SoloArte(discord.Client):
             log.exception("Error revisando un mensaje de %s", message.author)
 
     # ------------------------------------------------------------ Lógica principal
-    async def revisar(self, message: discord.Message):
+    async def revisar(self, message: discord.Message, en_vivo: bool = True) -> bool:
+        """Aplica las reglas a un mensaje. Devuelve True si lo cambió o lo borró."""
         if message.guild is None or message.channel.id not in CANALES_ARTE:
-            return
+            return False
         quien = f"#{message.channel.name} · {message.author.display_name}"
+        if message.pinned or message.id in self.procesados:
+            return False  # los mensajes fijados (reglas, anuncios) se respetan
+        if message.author.id == self.user.id and not message.webhook_id:
+            # Avisos viejos del propio bot que quedaron (p. ej. si se cerró antes de borrarlos)
+            if not en_vivo and not message.attachments:
+                self.procesados.add(message.id)
+                await self.borrar(message)
+                return True
+            return False
         if message.author.bot or message.webhook_id:
-            return
+            return False
         if message.type not in (discord.MessageType.default, discord.MessageType.reply):
-            return  # mensajes del sistema (fijados, etc.)
-        if message.id in self.procesados:
-            return
+            return False  # mensajes del sistema
 
         adjuntos = list(message.attachments)
         texto = message.content or ""
@@ -254,8 +306,9 @@ class SoloArte(discord.Client):
             and not reenviados and not getattr(message, "poll", None)
         )
         if solo_imagenes:
-            log.info("%s: %d imagen(es) — se queda ✓", quien, len(imagenes))
-            return  # ¡Perfecto! Se queda como está.
+            if en_vivo:
+                log.info("%s: %d imagen(es) — se queda ✓", quien, len(imagenes))
+            return False  # ¡Perfecto! Se queda como está.
 
         self.procesados.add(message.id)
         if len(self.procesados) > 5000:
@@ -289,21 +342,28 @@ class SoloArte(discord.Client):
                 await self.publicar_como(message, archivos)
             except Exception:
                 log.exception("No pude publicar las imágenes; dejo el mensaje original.")
-                return
-        else:
-            await self.avisar(message)
+                return False
 
+        if not await self.borrar(message):
+            return False
+        cuando = "" if en_vivo else f" [mensaje antiguo del {message.created_at:%d/%m/%Y}]"
+        if archivos:
+            log.info("%s: mensaje cambiado por %d imagen(es) ✓%s", quien, len(archivos), cuando)
+        else:
+            log.info("%s: mensaje borrado (no tenía imágenes) ✓%s", quien, cuando)
+            if en_vivo:
+                await self.avisar(message)
+        return True
+
+    async def borrar(self, message: discord.Message) -> bool:
         try:
             await message.delete()
+            return True
         except discord.NotFound:
-            pass
+            return True  # ya estaba borrado
         except discord.Forbidden:
             log.warning("No tengo permiso de 'Gestionar mensajes' en #%s", message.channel)
-            return
-        if archivos:
-            log.info("%s: mensaje cambiado por %d imagen(es) ✓", quien, len(archivos))
-        else:
-            log.info("%s: mensaje borrado (no tenía imágenes) ✓", quien)
+            return False
 
     def es_imagen_permitida(self, a: discord.Attachment) -> bool:
         tipo = (a.content_type or "").lower()
@@ -356,19 +416,25 @@ class SoloArte(discord.Client):
                 await message.channel.send(files=files(grupo), allowed_mentions=sin_menciones)
 
     async def avisar(self, message: discord.Message):
-        if not AVISAR_POR_MD:
-            return
+        """Le explica la regla a quien escribió: un aviso en el canal que se borra solo, y un mensaje privado."""
         ahora = time.monotonic()
-        if ahora - self.ultimo_aviso.get(message.author.id, 0) < 120:
-            return
+        if ahora - self.ultimo_aviso.get(message.author.id, 0) < 15:
+            return  # no repetir el aviso si manda varios mensajes seguidos
         self.ultimo_aviso[message.author.id] = ahora
-        try:
-            await message.author.send(
-                f"🎨 Tu mensaje en **#{message.channel.name}** se eliminó: ahí solo se pueden "
-                "publicar **imágenes** (desde tu PC/galería) o links de publicaciones que tengan imágenes."
-            )
-        except discord.HTTPException:
-            pass  # tiene los MD cerrados
+        if AVISO_EN_CANAL:
+            try:
+                await message.channel.send(
+                    f"{message.author.mention} {TEXTO_REGLA}", delete_after=SEGUNDOS_AVISO,
+                    allowed_mentions=discord.AllowedMentions(users=[message.author]),
+                )
+            except discord.HTTPException as e:
+                log.warning("No pude poner el aviso en el canal: %s", e)
+        if AVISAR_POR_MD:
+            try:
+                await message.author.send(f"Tu mensaje en **#{message.channel.name}** se eliminó. {TEXTO_REGLA}")
+            except discord.HTTPException:
+                log.info("No pude mandarle mensaje privado a %s (tiene los mensajes directos cerrados).",
+                         message.author.display_name)
 
     # ------------------------------------------------------------ Links → imágenes
     async def get_texto(self, url: str, ua: str) -> tuple[str, str] | None:
@@ -479,8 +545,40 @@ class SoloArte(discord.Client):
         return None
 
 
+def cargar_estado() -> dict:
+    try:
+        return json.loads(ARCHIVO_ESTADO.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def guardar_estado(estado: dict):
+    try:
+        ARCHIVO_ESTADO.write_text(json.dumps(estado), encoding="utf-8")
+    except OSError:
+        log.warning("No pude guardar %s", ARCHIVO_ESTADO.name)
+
+
+_candado = None
+
+
+def otro_bot_abierto() -> bool:
+    """Si el bot ya está corriendo en otra ventana, dos copias publicarían todo dos veces."""
+    global _candado
+    _candado = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        _candado.bind(("127.0.0.1", PUERTO_CANDADO))
+        _candado.listen(1)
+        return False
+    except OSError:
+        return True
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)s  %(message)s")
+    if otro_bot_abierto():
+        print("\n*** El bot ya está abierto en otra ventana. Ciérrala primero (solo debe haber una).\n")
+        return
     rehacer = "*** Borra el archivo .env, vuelve a abrir iniciar.bat y pega el token con el botón 'Copy' + Ctrl+V.\n"
     if not TOKEN or TOKEN == "pega_aqui_el_token":
         print("\n*** Falta el token del bot.\n" + rehacer)

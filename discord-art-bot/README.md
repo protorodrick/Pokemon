@@ -7,8 +7,9 @@ Convierte un canal en una **galería de solo imágenes**:
 | Imágenes subidas desde la PC o la galería del celular | ✅ Se quedan tal cual |
 | Link de **X/Twitter** o **Instagram** (botón "Compartir") | 🔄 Se borra el link y aparecen **solo las imágenes** del post, con el nombre y la foto de perfil de quien lo compartió |
 | Imagen + texto | 🔄 Se queda la imagen, se quita el texto |
-| Texto, GIFs, stickers, videos, encuestas | ❌ Se borra (y el bot le avisa por mensaje privado) |
+| Texto, GIFs, stickers, videos, encuestas | ❌ Se borra, y el bot avisa a la persona con una mención en el canal (que se borra sola a los 8 segundos) y por mensaje privado |
 | Reacciones a las imágenes | ✅ Funcionan normal |
+| Mensajes que ya estaban en el canal, o enviados mientras el bot estaba apagado | 🧹 Al encender el bot se revisan y se les aplican las mismas reglas (los mensajes **fijados** nunca se tocan) |
 
 > ¿Por qué hace falta un bot? Discord **no tiene** una opción de "solo imágenes": si das permiso de escribir, se puede escribir texto. El bot borra todo lo que no sea imagen y convierte los links en imágenes.
 
@@ -44,6 +45,9 @@ Convierte un canal en una **galería de solo imágenes**:
 Igual, pero ejecuta `./iniciar.sh` en la terminal.
 
 > ⚠️ El bot solo funciona **mientras esa ventana esté abierta**. Si quieren que esté encendido 24/7 sin dejar una PC prendida, ver el **Paso 5**.
+
+### Actualizar el bot
+Cierra la ventana del bot y haz doble clic en **`actualizar.bat`**: descarga la última versión (tu token se conserva) y vuelve a encender el bot.
 
 ## Paso 4 — Permisos del canal (recomendado)
 
@@ -86,5 +90,6 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 - **Instagram** bloquea mucho a los bots: el bot usa servicios públicos (kkinstagram, instagramez, ddinstagram…) para obtener la imagen, y solo toma la **primera** imagen de un carrusel. Si un día dejan de funcionar, el link simplemente se borra. Los **reels** (videos) se borran.
 - **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter, toma todas las fotos del tweet (hasta 4). Si el tweet solo tiene video, se borra.
 - Imágenes más grandes que `LIMITE_MB` se omiten.
-- El bot no revisa mensajes enviados mientras estaba apagado.
+- Los links y las imágenes con texto de mensajes **antiguos** se vuelven a publicar como imágenes **al final del canal** (Discord no permite ponerlas en su lugar original) y pierden las reacciones que tenían.
+- No abras el bot dos veces a la vez: si lo intentas, la segunda ventana te avisará y no arrancará.
 - Los moderadores también están sujetos a la regla (si necesitan escribir un anuncio ahí, apaguen el bot un momento).
