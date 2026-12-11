@@ -1,2 +1,3 @@
-*.bat text eol=crlf
+# Los .bat se guardan tal cual (con saltos de línea de Windows), también al bajarlos con actualizar.bat
+*.bat -text
 *.sh text eol=lf
