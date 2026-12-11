@@ -64,7 +64,7 @@ Desde que abres `iniciar.bat` una vez, el bot funciona **sin ninguna ventana**:
 - **Para apagar el bot de verdad**: doble clic en **`detener.bat`** (también deja de arrancar solo con Windows). Para encenderlo otra vez, abre `iniciar.bat`.
 - Todo lo que hace el bot queda guardado en el archivo `bot.log` de la carpeta.
 
-> ⚠️ La carpeta del bot debe quedarse donde está (si la mueves, abre `iniciar.bat` desde el lugar nuevo). Si quieren que funcione aunque esta PC esté apagada, ver el **Paso 5**.
+> ⚠️ La carpeta del bot debe quedarse donde está (si la mueves, abre `iniciar.bat` desde el lugar nuevo). Para que funcione aunque esta PC esté apagada, ver el **Paso 5** (servidor gratis).
 
 ### En Mac / Linux
 Ejecuta `./iniciar.sh` en la terminal (ahí el bot funciona mientras esa terminal esté abierta).
@@ -98,11 +98,61 @@ Esto evita que la gente vea siquiera la opción de mandar ciertas cosas. En Disc
 
 Y en ese mismo canal, agrega el **rol del bot** con: Ver canal, Enviar mensajes, Adjuntar archivos, Insertar enlaces, Gestionar mensajes, Gestionar webhooks y Leer el historial ✅.
 
-## Paso 5 — Tenerlo encendido 24/7 (opcional)
+## Paso 5 — Servidor gratis 24/7 (Oracle Cloud)
 
-Cualquier sitio que corra Python sirve. Opciones comunes:
-- **Tu PC** (gratis): ya funciona solo mientras esté prendida (ver "El bot funciona solo"). Una Raspberry Pi o PC vieja siempre prendida sirve igual.
-- **Hosting de bots** (hay planes gratis o de ~1 USD/mes, ej. servicios de "Discord bot hosting" o un VPS pequeño): subes los archivos de esta carpeta, pones las variables `DISCORD_TOKEN` y `CANALES_ARTE` en su panel, y el comando de inicio es `python bot.py`.
+Con un servidor en internet, el bot funciona **siempre**, aunque tu laptop esté apagada. Usamos **Oracle Cloud "Always Free"**: un servidor de verdad, **gratis para siempre**, con procesador ARM, hasta 200 GB de disco y 10 TB de transferencia al mes. Es la opción gratuita más potente que existe hoy.
+
+> El servidor no se descarga: vive en internet (en Oracle). Desde tu laptop solo usas el navegador para crearlo, y después `servidor.bat` para manejarlo.
+
+### A) Crear la cuenta (una sola vez, ~15 minutos)
+1. Entra a **oracle.com/cloud/free** → **Start for free** (Comenzar gratis).
+2. Llena tus datos. Te pedirá una **tarjeta** solo para verificar que eres una persona: **no cobra nada** mientras uses lo que dice **"Always Free"** (Siempre gratis). Algunas tarjetas prepagadas o virtuales no se aceptan.
+3. **Región de inicio (Home Region):** elige la más cercana a ti. **No se puede cambiar después.**
+4. Espera el correo de Oracle que dice que tu cuenta está lista (a veces tarda unos minutos).
+
+### B) Preparar (en la laptop)
+Doble clic en **`preparar_servidor.bat`**. Hace dos cosas:
+- **Copia** un script (como si hicieras Ctrl+C) que instala el bot en el servidor con tu token, tus ajustes y hasta dónde ya revisó cada canal (así no repite nada).
+- **Apaga el bot de la laptop**, para que no publique todo dos veces cuando el servidor se encienda.
+
+⚠️ Ese script lleva tu token: pégalo **solo** en el paso C.8, en ningún otro lugar.
+
+### C) Crear el servidor (en cloud.oracle.com, ~5 minutos)
+1. Menú ☰ → **Compute** → **Instances** → **Create instance** (Crear instancia).
+2. **Name** (Nombre): `solo-arte`.
+3. **Image** (Imagen) → **Change image** → **Ubuntu** → **Canonical Ubuntu 24.04** → Select.
+4. **Shape** (Unidad) → **Change shape** → **Ampere** → **VM.Standard.A1.Flex** → **1 OCPU** y **1 GB de memoria** (si no deja 1 GB, la mínima que te deje) → Select. Debe decir **"Always Free-eligible"**.
+   - ¿Por qué tan poca memoria? Oracle apaga los servidores gratis que parecen "sin usar" (procesador, red **y memoria** por debajo del 20 % durante 7 días). Con 1 GB, el bot usa más del 20 % de la memoria, así que nunca parece "sin usar". Le sobra: el instalador además le agrega 2 GB de memoria de intercambio.
+5. **Networking** (Redes): déjalo como está (crea una red nueva con IP pública).
+6. **SSH keys** (Claves SSH): **Generate a key pair for me** → **Download private key** (Descargar clave privada). Se descarga un archivo `.key`: guárdalo, lo usa `servidor.bat`.
+7. **Boot volume** (Disco): déjalo como está.
+8. **Advanced options** (Opciones avanzadas) → **Management** (Gestión) → **Initialization script** (Script de inicialización) → **Paste cloud-init script** (Pegar script de cloud-init) → haz clic en el cuadro y presiona **Ctrl+V**.
+9. **Create** (Crear). En unos **5–10 minutos** el bot se conecta solo: en Discord aparece **en línea** y revisa #arte por si algo se publicó mientras tanto.
+
+**Si dice "Out of capacity"** (sin capacidad): los servidores Ampere gratis son muy pedidos. Prueba otro **Availability domain** (AD-2, AD-3) en "Placement", o vuelve a intentar más tarde (a veces en otro horario). Mientras tanto, abre `iniciar.bat` para que el bot siga funcionando en la laptop.
+
+### D) Manejar el servidor: `servidor.bat`
+La primera vez te pide la **IP pública** del servidor (Oracle → Instances → tu servidor → *Public IP address*) y que **arrastres** el archivo `.key` a la ventana. Después tiene un menú:
+1. **Ver lo último que hizo el bot.**
+2. **Enviar los ajustes (.env) de esta laptop al servidor.** Cambias `.env` en la laptop como siempre (por ejemplo, para agregar `X_AUTH_TOKEN` o un canal) y lo envías; el bot del servidor se reinicia solo con lo nuevo.
+3. **Reiniciar** el bot del servidor.
+4. **Apagar** el bot del servidor, para volver a usar la laptop (después abre `iniciar.bat`).
+5. **Encender** el bot del servidor (y apagar el de la laptop).
+
+### Qué hace el servidor solo
+- Enciende el bot al prenderse y lo vuelve a abrir si se cierra.
+- Se actualiza solo, igual que en la laptop: el bot cada 6 horas, yt-dlp cada día.
+- Si se corta internet o Discord, se reconecta solo y arregla lo pendiente.
+- Si abres `iniciar.bat` en la laptop por costumbre, te avisa que el bot está en el servidor (para no tener dos).
+
+### Diferencias honestas con la laptop
+- **YouTube** (y algunas otras páginas) a veces bloquean los servidores de internet. Si pasa, esos links se borran con el aviso de siempre. **X, Bluesky, TikTok, Instagram y pixiv** usan servicios que funcionan igual desde el servidor.
+- Si usas `X_AUTH_TOKEN`, X puede pedirle a esa cuenta que confirme el inicio de sesión al verla desde otro lugar. Si deja de funcionar, repite los pasos de "Tweets +18" y envía el `.env` con `servidor.bat` (opción 2).
+- Oracle puede suspender cuentas gratis que nunca se usan: entra a cloud.oracle.com de vez en cuando (por ejemplo, una vez al mes).
+
+### Otras opciones
+- **Tu PC**: ya funciona sola mientras esté prendida (ver "El bot funciona solo").
+- **Cualquier servidor Linux** (otro proveedor, una Raspberry Pi, una PC vieja con Ubuntu): `sudo bash instalar_servidor.sh` instala todo igual. Antes, copia ahí tu `.env` en `/opt/solo-arte/.env`.
 
 ---
 

@@ -15,13 +15,17 @@ iniciar.bat lo instala y lo enciende; detener.bat lo apaga. Uso directo:
   python segundo_plano.py --instalar  → inicio automático + encenderlo ahora
   python segundo_plano.py --detener   → apagarlo y quitar el inicio automático
   python segundo_plano.py --ver       → mostrar en vivo lo que hace el bot
+  python segundo_plano.py --servicio  → igual que sin nada, pero en un servidor (systemd lo abre y lo reabre)
+  python segundo_plano.py --preparar-servidor → el script para crear el servidor (preparar_servidor.bat)
 """
 
 import ast
+import base64
 import hashlib
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -39,6 +43,7 @@ LOG_VIEJO = CARPETA / "bot.log.1"
 ESTADO = CARPETA / "segundo_plano.json"
 DETENER = CARPETA / "detener.flag"  # detener.bat: apagar todo
 REINICIAR = CARPETA / "reiniciar.flag"  # iniciar.bat: reiniciar el bot ya
+EN_SERVIDOR = CARPETA / "servidor.flag"  # el bot ahora funciona en el servidor (no encenderlo también aquí)
 CERRAR_BOT = CARPETA / "cerrar_bot.flag"  # el bot se cierra solo en cuanto no esté publicando nada
 URL_BASE = os.getenv("SOLO_ARTE_URL_BASE") or ("https://raw.githubusercontent.com/protorodrick/Pokemon/"
                                               "claude/discord-art-channel-images-perluq/discord-art-bot")
@@ -398,8 +403,12 @@ def parar_bot(proceso: subprocess.Popen | None, motivo: str):
         CERRAR_BOT.unlink(missing_ok=True)
 
 
-def vigilar(reemplazo: bool = False):
-    """El vigilante: mantiene el bot abierto, actualizado y con la configuración al día."""
+def vigilar(reemplazo: bool = False, servicio: bool = False):
+    """El vigilante: mantiene el bot abierto, actualizado y con la configuración al día. Como servicio (en un
+    servidor), systemd lo abre al prender y lo vuelve a abrir; al apagar el servidor lo cierra en orden."""
+    apagar = threading.Event()
+    if not EN_WINDOWS:
+        signal.signal(signal.SIGTERM, lambda *_: apagar.set())  # systemctl stop / apagar el servidor
     yo = candado(PUERTO_VIGILANTE)
     for _ in range(60 if reemplazo else 5):  # (si se está reemplazando, la versión anterior todavía se cierra)
         if yo:
@@ -420,8 +429,8 @@ def vigilar(reemplazo: bool = False):
             if modo != modo_puesto or time.time() - energia_revisada > MINUTOS_ENERGIA * 60:
                 modo_puesto, energia_revisada = modo, time.time()
                 ajustar_energia(modo, estado)
-            if DETENER.exists():
-                parar_bot(proceso, "Apagando el bot (detener.bat)...")
+            if DETENER.exists() or apagar.is_set():
+                parar_bot(proceso, "Apagando el bot...")
                 devolver_energia(estado)
                 registro.info("Bot apagado. Para encenderlo otra vez, abre iniciar.bat.")
                 break
@@ -430,7 +439,8 @@ def vigilar(reemplazo: bool = False):
                 if es_python_valido(ESTE.read_bytes()):
                     parar_bot(proceso, "Actualizando el programa que mantiene el bot encendido...")
                     yo.close()
-                    lanzar_segundo_plano("--reemplazo")
+                    if not servicio:  # (como servicio, systemd lo vuelve a abrir solo, ya con la versión nueva)
+                        lanzar_segundo_plano("--reemplazo")
                     return
             if time.time() - estado.get("busqueda", 0) > HORAS_ACTUALIZAR * 3600:
                 estado["busqueda"] = time.time()
@@ -485,7 +495,13 @@ def vigilar(reemplazo: bool = False):
 
 
 # ---------------------------------------------------------------- Comandos de iniciar.bat / detener.bat
-def instalar():
+def instalar() -> int:
+    if EN_SERVIDOR.exists():
+        print("\n  *** El bot ahora funciona en tu SERVIDOR. Si también lo enciendes en esta laptop, publicará todo\n"
+              "  *** dos veces. Para volver a usar la laptop, primero apaga el del servidor (servidor.bat, opción 4).\n")
+        if input("  ¿Encenderlo de todas formas en esta laptop? Escribe S y presiona Enter (o solo Enter para no): ").strip().lower() not in ("s", "si", "sí"):
+            return 3
+        EN_SERVIDOR.unlink(missing_ok=True)
     DETENER.unlink(missing_ok=True)
     try:
         if inicio_automatico(True):
@@ -502,6 +518,7 @@ def instalar():
     else:
         lanzar_segundo_plano()
         print("  ✓ El bot se está encendiendo en segundo plano.")
+    return 0
 
 
 def detener():
@@ -565,13 +582,55 @@ def ver():
         pass
 
 
+def preparar_servidor() -> int:
+    """Apaga el bot de esta laptop y copia al portapapeles el script que, pegado al crear el servidor, instala
+    ahí el bot con tus mismos ajustes (.env) y sabiendo hasta dónde ya revisó cada canal (estado.json)."""
+    env = CARPETA / ".env"
+    if not env.exists() or "pega_aqui_el_token" in env.read_text(encoding="utf-8", errors="replace"):
+        print("\n  *** Todavía no tienes el token en .env: abre iniciar.bat primero.\n")
+        return 1
+    if en_uso(PUERTO_VIGILANTE):
+        print("\n  Apagando el bot de esta laptop (el servidor lo reemplaza; así no publica todo dos veces)...")
+        detener()
+    if en_uso(PUERTO_BOT):
+        print("\n  *** El bot sigue abierto en una ventana: ciérrala y vuelve a abrir preparar_servidor.bat\n")
+        return 1
+    try:
+        inicio_automatico(False)
+    except OSError:
+        pass
+    archivos = [(".env", env)] + [(n, CARPETA / n) for n in ("estado.json",) if (CARPETA / n).exists()]
+    lineas = ["#!/bin/bash",
+              "# Bot Solo Arte: instala el bot en este servidor. CONTIENE TU TOKEN: no lo compartas con nadie.",
+              "mkdir -p /opt/solo-arte && cd /opt/solo-arte || exit 1"]
+    for nombre, ruta in archivos:  # (solo si no estaban: nunca pisa los del servidor)
+        lineas.append(f"[ -s {nombre} ] || echo '{base64.b64encode(ruta.read_bytes()).decode()}' | base64 -d > {nombre}")
+    lineas += ["chmod 600 .env",
+               f"curl -fsSL --retry 30 --retry-delay 10 -o /root/instalar_servidor.sh '{URL_BASE}/instalar_servidor.sh'",
+               "bash /root/instalar_servidor.sh >> /var/log/solo-arte-instalacion.log 2>&1", ""]
+    script = "\n".join(lineas)
+    if EN_WINDOWS:
+        subprocess.run(["clip"], input=script.encode("ascii"), creationflags=SIN_VENTANA, check=True)
+    else:
+        print(script)
+    EN_SERVIDOR.touch()
+    print("\n  ✓ Listo: el script para tu servidor está COPIADO (como si hubieras hecho Ctrl+C).\n"
+          "    Pégalo con Ctrl+V donde dice 'Pegar script de cloud-init' al crear el servidor (README, Paso 5).\n"
+          "    Lleva tu token: pégalo solo ahí, en ningún otro lugar.\n\n"
+          "    El bot de esta laptop quedó apagado. Si al final no creas el servidor, abre iniciar.bat\n"
+          "    para volver a encenderlo aquí.\n")
+    return 0
+
+
 if __name__ == "__main__":
     accion = sys.argv[1] if len(sys.argv) > 1 else ""
     if accion == "--instalar":
-        instalar()
+        sys.exit(instalar())
+    elif accion == "--preparar-servidor":
+        sys.exit(preparar_servidor())
     elif accion == "--detener":
         detener()
     elif accion == "--ver":
         ver()
     else:
-        vigilar(reemplazo=accion == "--reemplazo")
+        vigilar(reemplazo=accion == "--reemplazo", servicio=accion == "--servicio")

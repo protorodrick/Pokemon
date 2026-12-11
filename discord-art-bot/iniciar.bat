@@ -46,6 +46,7 @@ rem deno lo necesita YouTube (despues, yt-dlp se actualiza solo una vez al dia)
 :encender
 rem El bot funciona en SEGUNDO PLANO: arranca solo al prender la PC y se vuelve a abrir si se cierra.
 .venv\Scripts\python.exe segundo_plano.py --instalar
+if errorlevel 3 exit /b
 if errorlevel 1 goto error
 rem Esta ventana solo muestra lo que hace el bot: cerrarla no lo apaga (para eso esta detener.bat).
 .venv\Scripts\python.exe segundo_plano.py --ver
@@ -54,11 +55,11 @@ exit /b
 :actualizar
 echo  Buscando la ultima version del bot...
 set "BASE=https://raw.githubusercontent.com/protorodrick/Pokemon/claude/discord-art-channel-images-perluq/discord-art-bot"
-for %%F in (bot.py segundo_plano.py requirements.txt .env.example detener.bat) do (
+for %%F in (bot.py segundo_plano.py requirements.txt .env.example detener.bat preparar_servidor.bat servidor.bat) do (
   curl.exe -fsSL --max-time 60 -o "%%F.nuevo" "%BASE%/%%F" 2>nul || goto sinactualizar
 )
 py -c "import ast,sys; [ast.parse(open(f,encoding='utf-8').read()) for f in sys.argv[1:]]" bot.py.nuevo segundo_plano.py.nuevo >nul 2>nul || goto sinactualizar
-for %%F in (bot.py segundo_plano.py requirements.txt .env.example detener.bat) do move /y "%%F.nuevo" "%%F" >nul
+for %%F in (bot.py segundo_plano.py requirements.txt .env.example detener.bat preparar_servidor.bat servidor.bat) do move /y "%%F.nuevo" "%%F" >nul
 echo  Listo: tienes la ultima version del bot.
 echo.
 exit /b

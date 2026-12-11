@@ -9,3 +9,5 @@ segundo_plano.json
 segundo_plano.tmp
 *.flag
 *.nuevo
+servidor.key
+servidor_ip.txt
