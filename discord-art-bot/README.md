@@ -62,7 +62,9 @@ El bot **no tiene ningún comando** en Discord: ni los admins ni nadie del servi
 **Si el canal es privado** (como #arte-nsfw), el bot necesita acceso: clic derecho en el canal → **Editar canal → Permisos → Añadir miembros o roles** → elige el bot → **Listo**. No hace falta reiniciar: el bot lo nota solo en unos 3 minutos y limpia el canal. Si le falta algo, la ventana negra te lo dice.
 
 ### Actualizar el bot
-Cierra la ventana del bot y haz doble clic en **`actualizar.bat`**: descarga la última versión (tu token se conserva) y vuelve a encender el bot.
+**Es automático**: cada vez que abres `iniciar.bat`, primero baja la última versión del bot (tu token se conserva). Si no hay internet, usa la que ya tienes. Al conectarse, la ventana muestra la versión (`Bot Solo Arte versión ...`).
+
+Si tu ventana **no** dice "Buscando la ultima version del bot..." al abrir, tienes un `iniciar.bat` antiguo: cierra el bot y abre **`actualizar.bat`** una vez.
 
 ## Paso 4 — Permisos del canal (recomendado)
 

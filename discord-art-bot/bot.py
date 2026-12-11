@@ -56,7 +56,7 @@ try:  # Deno: YouTube lo necesita para entregar sus videos (se instala solo con 
 except Exception:
     DENO = shutil.which("deno")
 
-VERSION = "2026.12.11-3"
+VERSION = "2026.12.11-4"
 URL_VERSION = ("https://raw.githubusercontent.com/protorodrick/Pokemon/"
                "claude/discord-art-channel-images-perluq/discord-art-bot/bot.py")
 
@@ -572,7 +572,7 @@ class SoloArte(discord.Client):
         res = await self.get_texto(URL_VERSION, UA_NAVEGADOR)
         m = re.search(r'^VERSION = "([^"]+)"', res[0], re.M) if res else None
         if m and m.group(1) != VERSION:
-            print(f"\n*** Hay una versión nueva del bot ({m.group(1)}). Cierra esta ventana y abre actualizar.bat\n")
+            print(f"\n*** Hay una versión nueva del bot ({m.group(1)}). Cierra esta ventana y vuelve a abrir iniciar.bat (se actualiza solo)\n")
 
     async def borrar_comandos_viejos(self):
         """Quita de los servidores el comando /solo-arte de la versión anterior (ya no se usa)."""

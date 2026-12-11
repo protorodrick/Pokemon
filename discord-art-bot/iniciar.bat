@@ -5,6 +5,9 @@ title Bot Solo Arte
 where py >nul 2>nul
 if errorlevel 1 goto sinpython
 
+rem Cada vez que se abre, baja la ultima version del bot (si no hay internet, usa la que ya tiene)
+call :actualizar
+
 if not exist .env goto pedirtoken
 findstr /c:"pega_aqui_el_token" .env >nul
 if not errorlevel 1 goto pedirtoken
@@ -47,6 +50,26 @@ echo.
 python bot.py
 echo.
 pause
+exit /b
+
+:actualizar
+echo  Buscando la ultima version del bot...
+set "BASE=https://raw.githubusercontent.com/protorodrick/Pokemon/claude/discord-art-channel-images-perluq/discord-art-bot"
+curl.exe -fsSL --max-time 60 -o bot.py.nuevo "%BASE%/bot.py" 2>nul || goto sinactualizar
+curl.exe -fsSL --max-time 60 -o requirements.txt.nuevo "%BASE%/requirements.txt" 2>nul || goto sinactualizar
+curl.exe -fsSL --max-time 60 -o .env.example.nuevo "%BASE%/.env.example" 2>nul || goto sinactualizar
+py -c "import ast,sys; ast.parse(open(sys.argv[1],encoding='utf-8').read())" bot.py.nuevo >nul 2>nul || goto sinactualizar
+move /y bot.py.nuevo bot.py >nul
+move /y requirements.txt.nuevo requirements.txt >nul
+move /y .env.example.nuevo .env.example >nul
+echo  Listo: tienes la ultima version del bot.
+echo.
+exit /b
+
+:sinactualizar
+del /q *.nuevo 2>nul
+echo  (No se pudo buscar actualizaciones; se usa la version que ya tienes.)
+echo.
 exit /b
 
 :sinpython
