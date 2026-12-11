@@ -101,16 +101,25 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 
 **¿Funciona con otras páginas además de X e Instagram?** Sí. **Bluesky** (imágenes originales, galerías de hasta 10 fotos, videos y GIFs, también de cuentas que se ocultan a quien no inició sesión), **pixiv** (imagen completa), y los videos de **YouTube (y Shorts), Vimeo, Twitch, Reddit, Tumblr, Facebook, Streamable** y cientos de páginas más (con yt-dlp). Para cualquier otra página usa la imagen o el video de su vista previa (lo mismo que mostraría Discord). Si no quieres eso, pon `VISTA_PREVIA_OTRAS_PAGINAS=no`. Links de Tenor/Giphy (GIFs de reacción) siempre se borran.
 
+**Tweets +18 de X ("Age-restricted adult content")** — X solo muestra esos tweets a cuentas con sesión iniciada, así que ningún servicio público puede sacarlos y el bot borra el link avisando "X solo muestra ese tweet (+18) a cuentas con sesión iniciada". Si quieres que también funcionen (opcional):
+1. Usa una cuenta de X **secundaria** (no la principal), mayor de 18, con **Configuración → Privacidad y seguridad → Contenido que ves → "Mostrar contenido multimedia que pueda incluir material delicado"** activado.
+2. En la PC, abre **x.com en Chrome** con esa cuenta → presiona **F12** → pestaña **Application** (Aplicación) → a la izquierda **Cookies → https://x.com** → busca la fila **auth_token** y copia su **Value** (un texto de 40 letras y números).
+3. Cierra el bot. En la carpeta del bot, clic derecho en el archivo **`.env`** → **Abrir con → Bloc de notas**. Agrega al final una línea así (sin espacios) y guarda:
+   `X_AUTH_TOKEN=el_texto_que_copiaste`
+4. Abre `iniciar.bat`. La ventana debe decir **"cuenta de X para tweets +18: ✓"**.
+
+⚠️ El `auth_token` es como la contraseña de esa cuenta: **nunca se lo mandes a nadie** (tampoco por chat a Claude ni a otra IA). Queda solo en tu PC. Si cierras sesión en X desde ese navegador, el token deja de servir y la ventana te lo dirá: repite el paso 2.
+
 **¿Puedo quitar el recuadro del autor original?** Sí: `MOSTRAR_AUTOR_ORIGINAL=no` en `.env`.
 
 **¿Por qué la imagen aparece con la etiqueta "APP"/"BOT" junto al nombre?** Es como Discord marca los mensajes publicados por webhooks; así es como el bot puede publicar la imagen con tu nombre y foto. Las reacciones funcionan igual.
 
 **Limitaciones conocidas**
 - **Instagram** bloquea mucho a los bots: el bot usa servicios públicos (kkinstagram, instagramez, ddinstagram…) y solo toma la **primera** imagen o video de un carrusel. A veces no consigue el nombre del autor y solo muestra "@cuenta · Instagram" o "Instagram". Si un día esos servicios dejan de funcionar, el link simplemente se borra.
-- **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter (y yt-dlp si ambos fallan); **TikTok** usa tikwm.com (videos sin marca de agua y carruseles de fotos) y yt-dlp de respaldo. Si un tweet cita a otro que tiene el arte, se usa el arte y el autor del tweet citado.
+- **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter (y yt-dlp si ambos fallan); los tweets +18 necesitan `X_AUTH_TOKEN` (ver arriba). Los GIFs de X se publican como **.gif** de verdad; **TikTok** usa tikwm.com (videos sin marca de agua y carruseles de fotos) y yt-dlp de respaldo. Si un tweet cita a otro que tiene el arte, se usa el arte y el autor del tweet citado.
 - Las páginas cambian seguido y a veces bloquean descargas (YouTube en especial). yt-dlp (y Deno, que YouTube necesita) se actualizan solos cada vez que abres `iniciar.bat`. Si de un link no se puede sacar nada, se borra y se avisa a la persona. Los videos de YouTube con restricción de edad piden iniciar sesión y no se pueden bajar.
 - **Videos largos**: con el límite normal de Discord (10 MB) caben unos **5 minutos** de video (comprimido). Con más mejoras (boosts) del servidor caben videos más largos. Si no cabe, se avisa a la persona.
-- Al encender, la ventana muestra la **versión** del bot y te avisa si hay una más nueva para que abras `actualizar.bat`.
+- Al encender, la ventana muestra la **versión** del bot y te avisa si hay una más nueva (cierra la ventana y vuelve a abrir `iniciar.bat`).
 - El límite de tamaño es el del servidor (10 MB sin mejoras, 50 MB con nivel 2, 100 MB con nivel 3). Los videos más pesados se comprimen; si son tan largos que no caben ni comprimidos, se omiten.
 - Convertir GIFs y comprimir videos usa la PC donde corre el bot, y puede tardar unos segundos.
 - A lo que ya se convirtió con versiones anteriores del bot no se le puede agregar el autor original, porque el link ya no existe. Tampoco se pueden recuperar los links de solo video que se borraron antes.

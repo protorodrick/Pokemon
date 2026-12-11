@@ -43,7 +43,7 @@ if not exist .venv (
 call .venv\Scripts\activate.bat
 pip install -q --disable-pip-version-check -r requirements.txt
 rem yt-dlp se actualiza cada vez (las paginas de video cambian seguido); deno lo necesita YouTube
-pip install -q --disable-pip-version-check -U "yt-dlp[default,deno,curl-cffi]" || pip install -q --disable-pip-version-check -U "yt-dlp[default]"
+pip install -q --disable-pip-version-check -U "yt-dlp[default,deno]" || pip install -q --disable-pip-version-check -U "yt-dlp[default]"
 echo.
 echo  Iniciando el bot... (deja esta ventana abierta mientras quieras que funcione)
 echo.

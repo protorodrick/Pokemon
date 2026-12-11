@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import socket
 import tempfile
@@ -56,7 +57,7 @@ try:  # Deno: YouTube lo necesita para entregar sus videos (se instala solo con 
 except Exception:
     DENO = shutil.which("deno")
 
-VERSION = "2026.12.11-4"
+VERSION = "2026.12.11-5"
 URL_VERSION = ("https://raw.githubusercontent.com/protorodrick/Pokemon/"
                "claude/discord-art-channel-images-perluq/discord-art-bot/bot.py")
 
@@ -82,6 +83,9 @@ AVISAR_POR_MD = _si(os.getenv("AVISAR_POR_MENSAJE_DIRECTO"), True)
 AVISO_EN_CANAL = _si(os.getenv("AVISO_EN_CANAL"), True)
 SEGUNDOS_AVISO = int(float(os.getenv("SEGUNDOS_AVISO", "8")))
 LIMPIAR_HISTORIAL = _si(os.getenv("LIMPIAR_HISTORIAL"), True)
+# Opcional: la cookie "auth_token" de una cuenta de X (+18). X solo muestra los tweets con
+# contenido para adultos a cuentas con sesión iniciada; sin esto, esos tweets no se pueden convertir.
+X_AUTH_TOKEN = os.getenv("X_AUTH_TOKEN", "").strip().strip("\"'").strip()
 
 NOMBRE_WEBHOOK = "Solo Arte"
 MAX_LINKS_POR_MENSAJE = 5
@@ -477,6 +481,24 @@ def _ytdlp_dedicado(url: str) -> bool:
     return any(ie.suitable(url) and ie.working() for ie in _extractores)
 
 
+def texto_error(e: Exception) -> str:
+    """El error de yt-dlp sin colores ni "ERROR:" (para que la ventana no se vea alarmante)."""
+    texto = re.sub(r"\x1b\[[0-9;]*m", "", str(e))
+    texto = re.split(r";?\s*please report this issue", texto, flags=re.I)[0]
+    return re.sub(r"^\s*ERROR:\s*", "", texto).strip()[:200]
+
+
+def _x_estado(tweet_id: str) -> dict:
+    """Lee un tweet con la cuenta de X configurada (sirve para los tweets +18)."""
+    with tempfile.TemporaryDirectory(prefix="solo-arte-x-") as carpeta:
+        cookies = Path(carpeta) / "cookies.txt"
+        ct0 = secrets.token_hex(16)  # token anti-CSRF: X solo pide que coincida con el de la cabecera
+        cookies.write_text("# Netscape HTTP Cookie File\n" + "".join(
+            f".x.com\tTRUE\t/\tTRUE\t2147483647\t{k}\t{v}\n" for k, v in (("auth_token", X_AUTH_TOKEN), ("ct0", ct0))))
+        with yt_dlp.YoutubeDL({**OPCIONES_YTDLP, "cookiefile": str(cookies)}) as ydl:
+            return ydl.get_info_extractor("Twitter")._extract_status(tweet_id)
+
+
 def _ytdlp_info(url: str) -> dict | None:
     with yt_dlp.YoutubeDL({**OPCIONES_YTDLP, "skip_download": True}) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -542,6 +564,7 @@ class SoloArte(discord.Client):
         self.revision_iniciada = False
         self.turno_ffmpeg = asyncio.Semaphore(1)  # una conversión a la vez para no saturar la PC
         self.fallos: dict[int, int] = {}  # mensajes que no se pudieron publicar (se reintentan)
+        self.motivos: dict[str, str] = {}  # por qué no se pudo sacar nada de un link (para el aviso)
 
     async def setup_hook(self):
         self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25), trust_env=True)
@@ -598,8 +621,9 @@ class SoloArte(discord.Client):
             self.comandos_borrados = True
             asyncio.create_task(self.borrar_comandos_viejos())
             asyncio.create_task(self.buscar_actualizacion())
-            log.info("Herramientas: ffmpeg %s · yt-dlp %s · deno %s", "✓" if FFMPEG else "✗ FALTA",
-                     yt_dlp.version.__version__ if yt_dlp else "✗ FALTA", "✓" if DENO else "✗ FALTA")
+            log.info("Herramientas: ffmpeg %s · yt-dlp %s · deno %s · cuenta de X para tweets +18: %s",
+                     "✓" if FFMPEG else "✗ FALTA", yt_dlp.version.__version__ if yt_dlp else "✗ FALTA",
+                     "✓" if DENO else "✗ FALTA", "✓" if X_AUTH_TOKEN else "no (opcional)")
 
         self.canales_ok.clear()
         self.revisar_acceso(avisar_problemas=True)
@@ -874,6 +898,9 @@ class SoloArte(discord.Client):
             if en_vivo:
                 motivo = ("No pude sacar imágenes, GIFs ni videos de ese link (no tiene, la página no lo permite "
                           "o el video es demasiado largo). ") if links else ""
+                especiales = [self.motivos.pop(u) for u in list(self.motivos) if any(u.split("/status/")[-1] in l for l in links)]
+                if especiales:
+                    motivo = "No pude sacar el contenido de ese link: " + especiales[0]
                 await self.avisar(message, motivo)
         return True
 
@@ -1130,7 +1157,7 @@ class SoloArte(discord.Client):
         try:
             ruta = await asyncio.wait_for(asyncio.to_thread(_ytdlp_bajar, pagina, carpeta, alto), 900)
         except Exception as e:
-            log.info("yt-dlp no pudo bajar %s: %s", pagina[:80], str(e)[:200])
+            log.info("yt-dlp no pudo bajar %s: %s", pagina[:80], texto_error(e))
             return None
         if not ruta:
             return None
@@ -1347,7 +1374,7 @@ class SoloArte(discord.Client):
         try:
             info = await asyncio.wait_for(asyncio.to_thread(_ytdlp_info, url), 120)
         except Exception as e:
-            log.info("yt-dlp no encontró video en %s: %s", url[:80], str(e)[:150])
+            log.info("yt-dlp no encontró video en %s: %s", url[:80], texto_error(e))
             return [], None
         if not info:
             return [], None
@@ -1545,11 +1572,69 @@ class SoloArte(discord.Client):
                     ms = it.get("duration_millis")
                     medios.append(Medio(u, "gif" if tipo == "gif" else "video", ms / 1000 if ms else None))
             return medios, fuente
-        # 3) Los dos servicios fallaron: yt-dlp (solo sirve para videos)
+        # 3) Tweets +18: X solo los muestra a cuentas con sesión iniciada
+        res = await self.get_texto(fuente.url, UA_DISCORD)
+        tags = meta_tags(res[0]) if res else []
+        adulto = "age-restricted" in (primer_meta(tags, "og:description") or "").lower()
+        if tags:
+            self.completar_autor(fuente, tags)
+            av = primer_meta(tags, "og:image")
+            fuente.avatar = av if av and "profile_images" in av else fuente.avatar
+        if X_AUTH_TOKEN and yt_dlp:
+            medios, f = await self.de_twitter_con_cuenta(tweet_id, fuente)
+            if medios:
+                return medios, f
+        if adulto:
+            if not X_AUTH_TOKEN:
+                log.warning("Ese tweet es +18: X solo lo muestra a cuentas con sesión iniciada. Para que el bot pueda "
+                            "convertirlos, pon X_AUTH_TOKEN en el archivo .env (instrucciones en el README).")
+            if len(self.motivos) > 100:
+                self.motivos.clear()
+            self.motivos[fuente.url] = "X solo muestra ese tweet (+18) a cuentas con sesión iniciada. "
+            return [], fuente
+        # 4) yt-dlp (solo sirve para videos)
         medios, otra = await self.de_ytdlp(fuente.url)
         if otra:
             otra.sitio = "X"
         return medios, otra or fuente
+
+    async def de_twitter_con_cuenta(self, tweet_id: str, fuente: Fuente) -> tuple[list[Medio], Fuente]:
+        try:
+            estado = await asyncio.wait_for(asyncio.to_thread(_x_estado, tweet_id), 60)
+        except Exception as e:
+            texto = texto_error(e)
+            if re.search(r"login|log in|auth|401|403|not authorized", texto, re.I):
+                log.warning("La cuenta de X (X_AUTH_TOKEN) no funcionó: %s. Si cerraste sesión en X, el token "
+                            "venció: cópialo de nuevo en el archivo .env.", texto)
+            else:
+                log.info("No pude leer el tweet con la cuenta de X: %s", texto)
+            return [], fuente
+
+        def leer(st: dict) -> tuple[list[Medio], Fuente]:
+            u = st.get("user") or {}
+            usuario = u.get("screen_name") or fuente.usuario
+            avatar = (u.get("profile_image_url_https") or "").replace("_normal.", "_200x200.") or fuente.avatar
+            f = Fuente(f"https://x.com/{usuario or 'i'}/status/{st.get('id_str') or tweet_id}", "X",
+                       u.get("name") or (fuente.nombre if usuario == fuente.usuario else None), usuario, avatar)
+            medios = []
+            for m in (st.get("extended_entities") or st.get("entities") or {}).get("media") or []:
+                tipo = m.get("type")
+                if tipo == "photo" and m.get("media_url_https"):
+                    medios.append(Medio(m["media_url_https"], "imagen"))
+                elif tipo in ("video", "animated_gif"):
+                    info = m.get("video_info") or {}
+                    variantes = [(int(v.get("bitrate") or 0), v["url"]) for v in info.get("variants") or []
+                                 if v.get("url") and v.get("content_type") == "video/mp4"]
+                    if variantes:
+                        ms = info.get("duration_millis")
+                        medios.append(Medio(max(variantes)[1], "gif" if tipo == "animated_gif" else "video",
+                                            ms / 1000 if ms else None, variantes))
+            return medios, f
+
+        medios, f = leer(estado or {})
+        if not medios and isinstance((estado or {}).get("quoted_status"), dict):  # cita a otro tweet con el arte
+            medios, f = leer(estado["quoted_status"])
+        return medios, f
 
     async def de_tiktok(self, url: str) -> tuple[list[Medio], Fuente]:
         """TikTok: video sin marca de agua, o las fotos si es un carrusel de imágenes."""
