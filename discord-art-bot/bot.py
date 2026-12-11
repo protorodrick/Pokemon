@@ -1,0 +1,444 @@
+"""
+Bot "Solo Arte" para Discord.
+
+En los canales configurados:
+  * Los mensajes que son SOLO imágenes (subidas desde PC o celular) se quedan tal cual.
+  * Los links de X/Twitter, Instagram (y otras páginas con imagen de vista previa)
+    se convierten en la imagen de la publicación, sin link ni texto, y se publican
+    con el nombre y la foto de perfil de quien la compartió.
+  * Todo lo demás (texto, GIFs, stickers, videos, encuestas, etc.) se borra.
+  * Las reacciones siguen funcionando normalmente.
+"""
+
+import asyncio
+import io
+import logging
+import os
+import re
+import time
+from html import unescape
+from urllib.parse import urljoin, urlparse
+
+import aiohttp
+import discord
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _si(valor: str | None, defecto: bool) -> bool:
+    if valor is None or not valor.strip():
+        return defecto
+    return valor.strip().lower() in ("si", "sí", "yes", "y", "true", "1", "on")
+
+
+# ---------------------------------------------------------------- Configuración
+TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
+CANALES_ARTE = {int(x) for x in re.findall(r"\d{15,}", os.getenv("CANALES_ARTE", ""))}
+PERMITIR_GIFS = _si(os.getenv("PERMITIR_GIFS"), False)
+VISTA_PREVIA_GENERICA = _si(os.getenv("VISTA_PREVIA_OTRAS_PAGINAS"), True)
+AVISAR_POR_MD = _si(os.getenv("AVISAR_POR_MENSAJE_DIRECTO"), True)
+LIMITE_BYTES = int(float(os.getenv("LIMITE_MB", "10")) * 1024 * 1024)
+
+NOMBRE_WEBHOOK = "Solo Arte"
+MAX_LINKS_POR_MENSAJE = 5
+MAX_ARCHIVOS_POR_ENVIO = 10  # límite de Discord
+
+UA_NAVEGADOR = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+)
+UA_DISCORD = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
+UA_FACEBOOK = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
+
+# Sitios de GIFs: nunca se convierten.
+DOMINIOS_BLOQUEADOS = ("tenor.com", "giphy.com", "gfycat.com", "klipy.com")
+
+DOMINIOS_TWITTER = (
+    "twitter.com", "x.com", "fxtwitter.com", "vxtwitter.com", "fixupx.com",
+    "fixvx.com", "twittpr.com", "nitter.net", "xcancel.com",
+)
+DOMINIOS_INSTAGRAM = (
+    "instagram.com", "ddinstagram.com", "kkinstagram.com", "instagramez.com",
+    "uuinstagram.com", "vxinstagram.com",
+)
+# Servicios que muestran la imagen de un post de Instagram (se prueban en orden).
+ESPEJOS_INSTAGRAM = ("kkinstagram.com", "instagramez.com", "uuinstagram.com", "ddinstagram.com")
+
+EXT_IMAGEN = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".bmp")
+
+log = logging.getLogger("solo-arte")
+
+
+# ---------------------------------------------------------------- Utilidades
+RE_URL = re.compile(r"https?://[^\s<>|]+", re.IGNORECASE)
+RE_META = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
+RE_ATRIB = re.compile(r'([a-zA-Z:_-]+)\s*=\s*("([^"]*)"|\'([^\']*)\')')
+
+
+def host_de(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    for prefijo in ("www.", "m.", "mobile.", "d.", "g."):
+        if host.startswith(prefijo):
+            host = host[len(prefijo):]
+    return host
+
+
+def es_de(host: str, dominios) -> bool:
+    return any(host == d or host.endswith("." + d) for d in dominios)
+
+
+def extraer_urls(texto: str) -> list[str]:
+    urls = []
+    for u in RE_URL.findall(texto or ""):
+        u = u.rstrip(").,!?;:'\"*_~")
+        if u not in urls:
+            urls.append(u)
+    return urls[:MAX_LINKS_POR_MENSAJE]
+
+
+def meta_tags(html: str) -> list[tuple[str, str]]:
+    """Devuelve [(property/name, content), ...] de las etiquetas <meta>."""
+    resultado = []
+    for tag in RE_META.findall(html):
+        atribs = {}
+        for nombre, _, v1, v2 in RE_ATRIB.findall(tag):
+            atribs[nombre.lower()] = unescape(v1 if v1 is not None and v1 != "" else (v2 or ""))
+        clave = (atribs.get("property") or atribs.get("name") or "").lower()
+        if clave and atribs.get("content"):
+            resultado.append((clave, atribs["content"]))
+    return resultado
+
+
+def imagenes_og(html: str, base: str) -> tuple[list[str], bool]:
+    """Imágenes de vista previa (og:image / twitter:image) y si la página es un video."""
+    tags = meta_tags(html)
+    es_video = any(k in ("og:video", "og:video:url", "og:video:secure_url") for k, _ in tags) or any(
+        k == "og:type" and v.startswith("video") for k, v in tags
+    )
+    imgs = []
+    for clave in ("og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src"):
+        for k, v in tags:
+            if k == clave:
+                u = urljoin(base, v.strip())
+                if u.startswith("http") and u not in imgs:
+                    imgs.append(u)
+        if imgs:
+            break
+    return imgs, es_video
+
+
+# ---------------------------------------------------------------- Bot
+intents = discord.Intents.default()
+intents.message_content = True  # Hay que activarlo también en el Developer Portal
+
+
+class SoloArte(discord.Client):
+    def __init__(self):
+        super().__init__(intents=intents)
+        self.http_session: aiohttp.ClientSession | None = None
+        self.webhooks: dict[int, discord.Webhook] = {}
+        self.procesados: set[int] = set()
+        self.ultimo_aviso: dict[int, float] = {}
+
+    async def setup_hook(self):
+        self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
+
+    async def close(self):
+        if self.http_session:
+            await self.http_session.close()
+        await super().close()
+
+    async def on_ready(self):
+        log.info("Conectado como %s", self.user)
+        if not CANALES_ARTE:
+            log.warning("No configuraste CANALES_ARTE en el archivo .env: el bot no hará nada.")
+        for cid in CANALES_ARTE:
+            canal = self.get_channel(cid)
+            if canal is None:
+                log.warning("No encuentro el canal %s (¿el bot está en ese servidor y puede verlo?)", cid)
+                continue
+            p = canal.permissions_for(canal.guild.me)
+            faltan = [
+                nombre for nombre, ok in (
+                    ("Ver canal", p.view_channel),
+                    ("Enviar mensajes", p.send_messages),
+                    ("Adjuntar archivos", p.attach_files),
+                    ("Gestionar mensajes", p.manage_messages),
+                    ("Gestionar webhooks", p.manage_webhooks),
+                    ("Leer el historial de mensajes", p.read_message_history),
+                ) if not ok
+            ]
+            if faltan:
+                log.warning("En #%s al bot le faltan permisos: %s", canal.name, ", ".join(faltan))
+            else:
+                log.info("Vigilando #%s (%s) — todo listo.", canal.name, canal.guild.name)
+
+    # ------------------------------------------------------------ Eventos
+    async def on_message(self, message: discord.Message):
+        await self.revisar(message)
+
+    async def on_message_edit(self, antes: discord.Message, despues: discord.Message):
+        # Solo si cambió el texto (Discord también "edita" mensajes al agregar vistas previas).
+        if antes.content != despues.content:
+            await self.revisar(despues)
+
+    # ------------------------------------------------------------ Lógica principal
+    async def revisar(self, message: discord.Message):
+        if message.guild is None or message.channel.id not in CANALES_ARTE:
+            return
+        if message.author.bot or message.webhook_id:
+            return
+        if message.type not in (discord.MessageType.default, discord.MessageType.reply):
+            return  # mensajes del sistema (fijados, etc.)
+        if message.id in self.procesados:
+            return
+
+        adjuntos = list(message.attachments)
+        texto = message.content or ""
+        stickers = list(message.stickers)
+        reenviados = list(getattr(message, "message_snapshots", None) or [])
+        for snap in reenviados:  # mensajes "reenviados" desde otro canal
+            adjuntos += list(getattr(snap, "attachments", []) or [])
+            texto += "\n" + (getattr(snap, "content", "") or "")
+            stickers += list(getattr(snap, "stickers", []) or [])
+
+        imagenes = [a for a in adjuntos if self.es_imagen_permitida(a)]
+        otros = [a for a in adjuntos if a not in imagenes]
+
+        solo_imagenes = (
+            imagenes and not texto.strip() and not stickers and not otros
+            and not reenviados and not getattr(message, "poll", None)
+        )
+        if solo_imagenes:
+            return  # ¡Perfecto! Se queda como está.
+
+        self.procesados.add(message.id)
+        if len(self.procesados) > 5000:
+            self.procesados.clear()
+
+        # Cada imagen se guarda como (bytes, nombre_de_archivo)
+        archivos: list[tuple[bytes, str]] = []
+        for a in imagenes:
+            if a.size <= LIMITE_BYTES:
+                try:
+                    nombre = ("SPOILER_" if a.is_spoiler() else "") + a.filename.removeprefix("SPOILER_")
+                    archivos.append((await a.read(), nombre))
+                except discord.HTTPException:
+                    pass
+
+        for url in extraer_urls(texto):
+            try:
+                for img_url in await self.imagenes_de_link(url):
+                    datos = await self.descargar(img_url)
+                    if datos:
+                        contenido, ext = datos
+                        archivos.append((contenido, f"imagen_{len(archivos) + 1}.{ext}"))
+            except Exception:
+                log.exception("Error procesando el link %s", url)
+
+        if archivos:
+            try:
+                await self.publicar_como(message, archivos)
+            except Exception:
+                log.exception("No pude publicar las imágenes; dejo el mensaje original.")
+                return
+        else:
+            await self.avisar(message)
+
+        try:
+            await message.delete()
+        except discord.NotFound:
+            pass
+        except discord.Forbidden:
+            log.warning("No tengo permiso de 'Gestionar mensajes' en #%s", message.channel)
+
+    def es_imagen_permitida(self, a: discord.Attachment) -> bool:
+        tipo = (a.content_type or "").lower()
+        nombre = a.filename.lower()
+        es_gif = tipo == "image/gif" or nombre.endswith(".gif")
+        if es_gif and not PERMITIR_GIFS:
+            return False
+        if tipo:
+            return tipo.startswith("image/")
+        return nombre.endswith(EXT_IMAGEN)
+
+    # ------------------------------------------------------------ Publicar
+    async def obtener_webhook(self, canal: discord.TextChannel) -> discord.Webhook:
+        wh = self.webhooks.get(canal.id)
+        if wh:
+            return wh
+        for w in await canal.webhooks():
+            if w.name == NOMBRE_WEBHOOK and w.token and w.user and w.user.id == self.user.id:
+                wh = w
+                break
+        if wh is None:
+            wh = await canal.create_webhook(name=NOMBRE_WEBHOOK, reason="Publicar imágenes del canal de arte")
+        self.webhooks[canal.id] = wh
+        return wh
+
+    async def publicar_como(self, message: discord.Message, archivos: list[tuple[bytes, str]]):
+        """Publica las imágenes con el nombre y la foto de perfil de quien las compartió."""
+        autor = message.author
+        nombre = re.sub(r"(?i)discord|clyde", "•", autor.display_name)[:80] or "Artista"
+        grupos = [archivos[i:i + MAX_ARCHIVOS_POR_ENVIO] for i in range(0, len(archivos), MAX_ARCHIVOS_POR_ENVIO)]
+        sin_menciones = discord.AllowedMentions.none()
+
+        def files(grupo):
+            return [discord.File(io.BytesIO(datos), filename=n) for datos, n in grupo]
+
+        try:
+            wh = await self.obtener_webhook(message.channel)
+            for grupo in grupos:
+                try:
+                    await wh.send(files=files(grupo), username=nombre,
+                                  avatar_url=autor.display_avatar.url, allowed_mentions=sin_menciones)
+                except discord.NotFound:  # alguien borró el webhook: lo recreamos
+                    self.webhooks.pop(message.channel.id, None)
+                    wh = await self.obtener_webhook(message.channel)
+                    await wh.send(files=files(grupo), username=nombre,
+                                  avatar_url=autor.display_avatar.url, allowed_mentions=sin_menciones)
+        except discord.Forbidden:
+            # Sin permiso de "Gestionar webhooks": lo publica el propio bot.
+            for grupo in grupos:
+                await message.channel.send(files=files(grupo), allowed_mentions=sin_menciones)
+
+    async def avisar(self, message: discord.Message):
+        if not AVISAR_POR_MD:
+            return
+        ahora = time.monotonic()
+        if ahora - self.ultimo_aviso.get(message.author.id, 0) < 120:
+            return
+        self.ultimo_aviso[message.author.id] = ahora
+        try:
+            await message.author.send(
+                f"🎨 Tu mensaje en **#{message.channel.name}** se eliminó: ahí solo se pueden "
+                "publicar **imágenes** (desde tu PC/galería) o links de publicaciones que tengan imágenes."
+            )
+        except discord.HTTPException:
+            pass  # tiene los MD cerrados
+
+    # ------------------------------------------------------------ Links → imágenes
+    async def get_texto(self, url: str, ua: str) -> tuple[str, str] | None:
+        try:
+            async with self.http_session.get(url, headers={"User-Agent": ua}, allow_redirects=True) as r:
+                if r.status != 200:
+                    return None
+                return (await r.text(errors="ignore")), str(r.url)
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None
+
+    async def get_json(self, url: str) -> dict | None:
+        try:
+            async with self.http_session.get(url, headers={"User-Agent": UA_NAVEGADOR}) as r:
+                if r.status != 200:
+                    return None
+                return await r.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return None
+
+    async def imagenes_de_link(self, url: str) -> list[str]:
+        host = host_de(url)
+        if es_de(host, DOMINIOS_BLOQUEADOS):
+            return []
+        ruta = urlparse(url).path
+
+        if es_de(host, DOMINIOS_TWITTER):
+            m = re.search(r"/status(?:es)?/(\d+)", ruta)
+            return await self.imagenes_twitter(m.group(1)) if m else []
+
+        if es_de(host, DOMINIOS_INSTAGRAM):
+            if ruta.startswith("/share/"):  # links cortos de "compartir": seguir la redirección
+                res = await self.get_texto(url, UA_NAVEGADOR)
+                if res:
+                    ruta = urlparse(res[1]).path
+            m = re.search(r"/(p|reels?|tv)/([A-Za-z0-9_-]+)", ruta)
+            if not m or m.group(1) != "p":
+                return []  # reels/videos no tienen imagen
+            return await self.imagenes_instagram(m.group(2))
+
+        if ruta.lower().endswith(EXT_IMAGEN):  # link directo a una imagen
+            return [url]
+
+        if VISTA_PREVIA_GENERICA:
+            res = await self.get_texto(url, UA_DISCORD)
+            if res:
+                imgs, es_video = imagenes_og(*res)
+                if not es_video:
+                    return imgs[:4]
+        return []
+
+    async def imagenes_twitter(self, tweet_id: str) -> list[str]:
+        # 1) FxTwitter
+        data = await self.get_json(f"https://api.fxtwitter.com/status/{tweet_id}")
+        tweet = (data or {}).get("tweet") or {}
+        fotos = ((tweet.get("media") or {}).get("photos")) or []
+        urls = [f.get("url") for f in fotos if f.get("url")]
+        if urls:
+            return urls
+        # 2) vxTwitter
+        data = await self.get_json(f"https://api.vxtwitter.com/Twitter/status/{tweet_id}")
+        media = (data or {}).get("media_extended") or []
+        return [m["url"] for m in media if m.get("type") == "image" and m.get("url")]
+
+    async def imagenes_instagram(self, codigo: str) -> list[str]:
+        for espejo in ESPEJOS_INSTAGRAM:
+            res = await self.get_texto(f"https://www.{espejo}/p/{codigo}/", UA_DISCORD)
+            if res:
+                imgs, es_video = imagenes_og(*res)
+                imgs = [i for i in imgs if "/rsrc.php" not in i]
+                if es_video and not imgs:
+                    return []
+                if imgs:
+                    return imgs[:1]
+        # Último intento: la propia vista previa de Instagram
+        res = await self.get_texto(f"https://www.instagram.com/p/{codigo}/", UA_FACEBOOK)
+        if res:
+            imgs, _ = imagenes_og(*res)
+            return [i for i in imgs if "cdninstagram" in i or "fbcdn" in i][:1]
+        return []
+
+    async def descargar(self, url: str) -> tuple[bytes, str] | None:
+        candidatos = [url]
+        if "pbs.twimg.com/media/" in url:  # pedir la mejor calidad de Twitter
+            base = url.split("?")[0]
+            candidatos = [base + "?name=orig", base + "?name=large", url]
+        for u in candidatos:
+            try:
+                async with self.http_session.get(u, headers={"User-Agent": UA_NAVEGADOR}) as r:
+                    tipo = r.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                    if r.status != 200 or not tipo.startswith("image/"):
+                        continue
+                    if tipo == "image/gif" and not PERMITIR_GIFS:
+                        return None
+                    if (r.content_length or 0) > LIMITE_BYTES:
+                        continue
+                    datos = bytearray()
+                    async for trozo in r.content.iter_chunked(65536):
+                        datos += trozo
+                        if len(datos) > LIMITE_BYTES:
+                            break
+                    if len(datos) > LIMITE_BYTES or len(datos) < 1024:
+                        continue
+                    ext = {"image/jpeg": "jpg", "image/svg+xml": "svg"}.get(tipo, tipo.split("/")[1])
+                    return bytes(datos), ext
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                continue
+        return None
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)s  %(message)s")
+    if not TOKEN or TOKEN == "pega_aqui_el_token":
+        print("\n*** Falta el token del bot. Abre el archivo .env y pega tu token en DISCORD_TOKEN ***\n")
+        return
+    try:
+        SoloArte().run(TOKEN, log_handler=None)
+    except discord.LoginFailure:
+        print("\n*** El token no es válido. Vuelve a copiarlo desde el Developer Portal (Bot → Reset Token). ***\n")
+    except discord.PrivilegedIntentsRequired:
+        print("\n*** Activa 'MESSAGE CONTENT INTENT' en el Developer Portal (pestaña Bot) y vuelve a iniciar. ***\n")
+
+
+if __name__ == "__main__":
+    main()

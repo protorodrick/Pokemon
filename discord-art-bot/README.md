@@ -1,0 +1,91 @@
+# 🎨 Bot "Solo Arte" para Discord
+
+Convierte un canal en una **galería de solo imágenes**:
+
+| Lo que alguien envía al canal | Qué pasa |
+|---|---|
+| Imágenes subidas desde la PC o la galería del celular | ✅ Se quedan tal cual |
+| Link de **X/Twitter** o **Instagram** (botón "Compartir") | 🔄 Se borra el link y aparecen **solo las imágenes** del post, con el nombre y la foto de perfil de quien lo compartió |
+| Imagen + texto | 🔄 Se queda la imagen, se quita el texto |
+| Texto, GIFs, stickers, videos, encuestas | ❌ Se borra (y el bot le avisa por mensaje privado) |
+| Reacciones a las imágenes | ✅ Funcionan normal |
+
+> ¿Por qué hace falta un bot? Discord **no tiene** una opción de "solo imágenes": si das permiso de escribir, se puede escribir texto. El bot borra todo lo que no sea imagen y convierte los links en imágenes.
+
+---
+
+## Paso 1 — Crear el bot (5 minutos)
+
+1. Entra a **https://discord.com/developers/applications** y pulsa **New Application**. Ponle un nombre (ej. *Solo Arte*).
+2. En el menú izquierdo entra a **Bot**:
+   - Pulsa **Reset Token** → **Copy**. Guarda ese texto: es el **token** (no se lo pases a nadie).
+   - Baja hasta **Privileged Gateway Intents** y activa **MESSAGE CONTENT INTENT**. Guarda cambios.
+3. En el menú izquierdo entra a **OAuth2** → **URL Generator**:
+   - En *Scopes* marca **bot**.
+   - En *Bot Permissions* marca: **View Channels**, **Send Messages**, **Attach Files**, **Read Message History**, **Manage Messages**, **Manage Webhooks**.
+   - Copia la URL de abajo, ábrela en el navegador y elige tu servidor. ¡El bot ya está dentro!
+
+## Paso 2 — Copiar el ID del canal
+
+1. En Discord: **Ajustes de usuario → Avanzado → Modo desarrollador** (actívalo).
+2. Clic derecho (o mantener presionado en el celular) sobre el canal de arte → **Copiar ID del canal**.
+
+## Paso 3 — Encender el bot
+
+### En Windows (lo más fácil)
+1. Instala **Python** desde https://www.python.org/downloads/ (en el instalador marca ✅ **Add Python to PATH**).
+2. Descarga esta carpeta `discord-art-bot` (en GitHub: botón verde **Code → Download ZIP**, y descomprime).
+3. Haz doble clic en **`iniciar.bat`**. La primera vez se abrirá el Bloc de notas con el archivo `.env`:
+   - Pega el token en `DISCORD_TOKEN=`
+   - Pega el ID del canal en `CANALES_ARTE=`
+   - Guarda y cierra.
+4. Vuelve a hacer doble clic en **`iniciar.bat`**. Cuando veas `Vigilando #tu-canal — todo listo.` ya funciona.
+
+### En Mac / Linux
+Igual, pero ejecuta `./iniciar.sh` en la terminal.
+
+> ⚠️ El bot solo funciona **mientras esa ventana esté abierta**. Si quieren que esté encendido 24/7 sin dejar una PC prendida, ver el **Paso 5**.
+
+## Paso 4 — Permisos del canal (recomendado)
+
+Esto evita que la gente vea siquiera la opción de mandar ciertas cosas. En Discord: **Editar canal → Permisos → @everyone**:
+
+| Permiso | Valor |
+|---|---|
+| Enviar mensajes | ✅ |
+| Adjuntar archivos | ✅ |
+| Añadir reacciones | ✅ |
+| Leer el historial de mensajes | ✅ |
+| Insertar enlaces (Embed Links) | ❌ (así los links no muestran vista previa antes de que el bot los convierta) |
+| Usar stickers externos | ❌ |
+| Crear hilos públicos / privados | ❌ |
+| Enviar mensajes de voz | ❌ |
+| Crear encuestas | ❌ |
+| Usar comandos de aplicación | ❌ (evita `/giphy`, etc.) |
+
+Y en ese mismo canal, agrega el **rol del bot** con: Ver canal, Enviar mensajes, Adjuntar archivos, Insertar enlaces, Gestionar mensajes, Gestionar webhooks y Leer el historial ✅.
+
+## Paso 5 — Tenerlo encendido 24/7 (opcional)
+
+Cualquier sitio que corra Python sirve. Opciones comunes:
+- **Una PC o Raspberry Pi que siempre esté prendida** (gratis): solo deja corriendo `iniciar.bat` / `iniciar.sh`.
+- **Hosting de bots** (hay planes gratis o de ~1 USD/mes, ej. servicios de "Discord bot hosting" o un VPS pequeño): subes los archivos de esta carpeta, pones las variables `DISCORD_TOKEN` y `CANALES_ARTE` en su panel, y el comando de inicio es `python bot.py`.
+
+---
+
+## Preguntas frecuentes
+
+**¿Puedo usarlo en varios canales?** Sí: `CANALES_ARTE=111,222,333`.
+
+**¿Y si quiero permitir GIFs subidos como archivo?** Pon `PERMITIR_GIFS=si` en `.env`.
+
+**¿Funciona con otras páginas además de X e Instagram?** Sí: para cualquier link (Bluesky, Pixiv, Tumblr, DeviantArt...) usa la imagen de vista previa de la página. Si no quieres eso, pon `VISTA_PREVIA_OTRAS_PAGINAS=no`. Links de Tenor/Giphy siempre se borran.
+
+**¿Por qué la imagen aparece con la etiqueta "APP"/"BOT" junto al nombre?** Es como Discord marca los mensajes publicados por webhooks; así es como el bot puede publicar la imagen con tu nombre y foto. Las reacciones funcionan igual.
+
+**Limitaciones conocidas**
+- **Instagram** bloquea mucho a los bots: el bot usa servicios públicos (kkinstagram, instagramez, ddinstagram…) para obtener la imagen, y solo toma la **primera** imagen de un carrusel. Si un día dejan de funcionar, el link simplemente se borra. Los **reels** (videos) se borran.
+- **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter, toma todas las fotos del tweet (hasta 4). Si el tweet solo tiene video, se borra.
+- Imágenes más grandes que `LIMITE_MB` se omiten.
+- El bot no revisa mensajes enviados mientras estaba apagado.
+- Los moderadores también están sujetos a la regla (si necesitan escribir un anuncio ahí, apaguen el bot un momento).
