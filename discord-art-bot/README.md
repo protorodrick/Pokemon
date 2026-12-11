@@ -6,6 +6,7 @@ Convierte los canales de arte (ya vienen puestos **#arte** y **#arte-nsfw**) en 
 |---|---|
 | Imágenes subidas desde la PC o la galería del celular | ✅ Se quedan tal cual |
 | Link de **X/Twitter**, **Instagram**, **TikTok**, **Bluesky**, **pixiv**, **YouTube** (también **Shorts**), **Vimeo**, **Twitch**, **Reddit**, **Tumblr** o cualquier página con botón "Compartir" | 🔄 Se borra el link y aparecen **solo las imágenes, GIFs y videos** del post, con el nombre y la foto de quien lo compartió. Debajo sale un recuadro con la **foto y el nombre del autor original (OP)** y su cuenta, sin link ni texto del post: al hacer clic en el nombre, Discord pregunta si quieres abrir la publicación original |
+| Link para compartir un archivo de **iCloud** (Drive, Fotos, álbumes compartidos, Mail Drop), **Google Drive**, **Google Fotos**, **Dropbox**, **OneDrive**, **MediaFire**, **WeTransfer**, **Box**, **pCloud**, **Pixeldrain**, **Telegram** (canales públicos), o un link directo a un archivo de cualquier página | 🔄 Se baja **el archivo de verdad** (no el ícono de "archivo" de la vista previa) y se publica como imagen, `.gif` o video que se reproduce en Discord. Las fotos **HEIC** del iPhone pasan a `.png`/`.jpg` y los videos `.mov` a `.mp4`. El link tiene que ser público ("cualquiera con el link puede verlo"); si no, se borra con un aviso que explica por qué. MEGA no se puede (cifra sus archivos) |
 | Link dentro de `\|\|spoiler\|\|` | 🔄 Igual, pero las imágenes/videos salen ocultos como spoiler |
 | Imagen + texto | 🔄 Se queda la imagen, se quita el texto |
 | Texto, stickers, encuestas, y GIFs o videos **subidos como archivo** | ❌ Se borra, y el bot avisa a la persona con una mención en el canal (que se borra sola a los 8 segundos) y por mensaje privado. Los GIFs y videos solo se aceptan **por link** |
@@ -15,7 +16,7 @@ Convierte los canales de arte (ya vienen puestos **#arte** y **#arte-nsfw**) en 
 | Publicaciones que el bot hizo antes con una versión vieja y quedaron mal (p. ej. salió la foto de perfil en vez del video, o un GIF quedó como video) | 🔧 Se corrigen solas **en su mismo lugar** (sin moverse ni perder reacciones), una sola vez después de actualizar |
 
 Cada cosa se sube **en su formato real**, para que al guardarla en cualquier dispositivo (PC, Android, iPhone) quede en su categoría:
-- **Imágenes** → `.jpg` / `.png` (las `.webp` / `.avif` se pasan a `.png`; si pesan demasiado, a `.jpg`). Si alguien sube con Nitro una imagen más pesada que el límite del servidor junto con texto, se pasa a `.jpg` para que quepa (nunca se pierde).
+- **Imágenes** → `.jpg` / `.png` (las `.webp` / `.avif` / `.heic` se pasan a `.png`; si pesan demasiado, a `.jpg`). Si alguien sube con Nitro una imagen más pesada que el límite del servidor junto con texto, se pasa a `.jpg` para que quepa (nunca se pierde).
 - **GIFs** → `.gif` de verdad. Los "GIF" de Twitter, Bluesky e Imgur en realidad son videos: el bot los convierte a `.gif`. Un `.webp` animado también pasa a `.gif`. Si un GIF pesa demasiado, se achica pero **sigue siendo `.gif`** (nunca se sube un GIF como video).
 - **Videos** → `.mp4` (H.264 + AAC, el formato que abre cualquier dispositivo). Los `.webm`, `.mov`, HEVC, etc. se convierten, y si pesan más de lo que permite el servidor, se comprimen.
 

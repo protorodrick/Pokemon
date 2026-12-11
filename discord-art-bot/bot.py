@@ -40,7 +40,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urljoin, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlparse
 
 import aiohttp
 import discord
@@ -70,7 +70,7 @@ try:  # Deno: YouTube lo necesita para entregar sus videos
 except Exception:
     DENO = shutil.which("deno")
 
-VERSION = "2026.12.11-8"
+VERSION = "2026.12.11-9"
 URL_VERSION = ("https://raw.githubusercontent.com/protorodrick/Pokemon/"
                "claude/discord-art-channel-images-perluq/discord-art-bot/bot.py")
 
@@ -116,7 +116,7 @@ MAX_SEGUNDOS_VIDEO = 15 * 60  # videos más largos no se intentan (no cabrían e
 MAX_INTENTOS = 3  # si publicar falla, se reintenta en las siguientes revisiones; después se deja el original
 MINUTOS_REVISION = 3  # cada cuánto se repasan los canales (por si algo se escapó o se dio acceso a uno nuevo)
 HORAS_BUSCAR_VERSION = 6  # cada cuánto se revisa si hay una versión nueva del bot
-VERSION_REPARACION = 1  # al subirlo, el bot revisa una vez lo que publicó antes y corrige lo que quedó mal
+VERSION_REPARACION = 2  # al subirlo, el bot revisa una vez lo que publicó antes y corrige lo que quedó mal
 ARCHIVO_ESTADO = Path(__file__).with_name("estado.json")  # hasta dónde se revisó cada canal
 PUERTO_CANDADO = 47613  # para no abrir el bot dos veces a la vez
 SEGUNDO_PLANO = os.getenv("SOLO_ARTE_SEGUNDO_PLANO") == "1"  # lo abrió segundo_plano.py (sin ventana)
@@ -146,11 +146,31 @@ DOMINIOS_BLUESKY = ("bsky.app",)
 DOMINIOS_PIXIV = ("pixiv.net",)
 DOMINIOS_YOUTUBE = ("youtube.com", "youtu.be")
 DOMINIOS_DISCORD = ("discordapp.com", "discordapp.net", "discord.com", "discord.gg")
+# Links para compartir archivos guardados en la nube o en apps: se baja el archivo de verdad (su vista
+# previa suele ser solo un ícono de "archivo", que nunca se publica)
+SITIOS_ALMACENAMIENTO = {
+    "icloud.com": "iCloud", "drive.google.com": "Google Drive", "docs.google.com": "Google Drive",
+    "drive.usercontent.google.com": "Google Drive", "dropbox.com": "Dropbox", "dropboxusercontent.com": "Dropbox",
+    "db.tt": "Dropbox", "1drv.ms": "OneDrive", "onedrive.live.com": "OneDrive", "sharepoint.com": "OneDrive",
+    "mediafire.com": "MediaFire", "pixeldrain.com": "Pixeldrain", "box.com": "Box", "wetransfer.com": "WeTransfer",
+    "we.tl": "WeTransfer", "pcloud.com": "pCloud", "pcloud.link": "pCloud", "photos.google.com": "Google Fotos",
+    "photos.app.goo.gl": "Google Fotos", "t.me": "Telegram", "telegram.me": "Telegram",
+    "mega.nz": "MEGA", "mega.io": "MEGA", "gofile.io": "Gofile", "terabox.com": "TeraBox", "1024terabox.com": "TeraBox",
+}
+DOMINIOS_ALMACENAMIENTO = tuple(SITIOS_ALMACENAMIENTO)
+TIPOS_ARCHIVO = ("application/octet-stream", "binary/octet-stream", "application/binary", "application/force-download",
+                 "application/x-download", "application/download")  # (así llegan muchos archivos de nubes y apps)
+CK_RESOLVER = "https://ckdatabasews.icloud.com/database/1/{}/production/public/records/resolve"  # iCloud (CloudKit)
+CABECERAS_ICLOUD = {"Content-Type": "text/plain", "Origin": "https://www.icloud.com", "Referer": "https://www.icloud.com/"}
+BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 DOMINIOS_PROPIOS = (DOMINIOS_BLOQUEADOS + DOMINIOS_TWITTER + DOMINIOS_INSTAGRAM + DOMINIOS_TIKTOK
-                    + DOMINIOS_BLUESKY + DOMINIOS_PIXIV + DOMINIOS_DISCORD)  # páginas con su propio manejo
+                    + DOMINIOS_BLUESKY + DOMINIOS_PIXIV + DOMINIOS_DISCORD
+                    + DOMINIOS_ALMACENAMIENTO)  # páginas con su propio manejo
 
 EXT_IMAGEN = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".bmp")
 EXT_VIDEO = (".mp4", ".webm", ".mov", ".m4v")
+EXT_IMAGEN_OTRAS = (".heic", ".heif", ".tif", ".tiff", ".jfif", ".jxl")  # fotos de iPhone y otras: se pasan a PNG/JPG
+EXT_VIDEO_OTRAS = (".mkv", ".avi", ".3gp", ".mpg", ".mpeg", ".wmv", ".flv", ".ts", ".m2ts", ".mts")  # se pasan a .mp4
 EXTENSIONES = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp",
                "image/avif": "avif", "image/bmp": "bmp", "video/mp4": "mp4", "video/webm": "webm",
                "video/quicktime": "mov"}
@@ -174,7 +194,7 @@ log = logging.getLogger("solo-arte")
 class Medio:
     """Algo que hay que bajar de una publicación."""
     url: str
-    tipo: str  # "imagen", "gif" o "video" (lo que dice la página; al bajarlo se revisa el formato real)
+    tipo: str  # "imagen", "gif", "video" o "archivo" (no se sabe aún); al bajarlo se revisa el formato real
     duracion: float | None = None
     variantes: list[tuple[int, str]] = field(default_factory=list)  # (bitrate, url): otras calidades o links
     hls: bool = False  # video por partes (.m3u8)
@@ -274,15 +294,60 @@ def medio_directo(url: str) -> list[Medio]:
     r = urlparse(url).path.lower()
     if r.endswith(".gifv"):  # Imgur: el "gifv" es un video que se convierte a .gif
         return [Medio(url.split("?")[0][: -len(".gifv")] + ".mp4", "gif")]
-    if r.endswith(EXT_VIDEO):
+    if r.endswith(EXT_VIDEO + EXT_VIDEO_OTRAS):
         return [Medio(url, "video")]
     if r.endswith(".gif"):
         return [Medio(url, "gif")]
-    if r.endswith(EXT_IMAGEN):
+    if r.endswith(EXT_IMAGEN + EXT_IMAGEN_OTRAS):
         return [Medio(url, "imagen")]
     if r.endswith(".m3u8"):
         return [Medio(url, "video", hls=True)]
     return []
+
+
+def tipo_por_nombre(nombre: str | None, tipo: str = "") -> str:
+    """ "imagen", "gif" o "video" según el nombre o el tipo de un archivo; "archivo" si no se sabe (se ve al bajarlo)."""
+    n, tipo = (nombre or "").lower().split("?")[0], (tipo or "").lower()
+    if n.endswith(".gif") or tipo == "image/gif":
+        return "gif"
+    if n.endswith(EXT_VIDEO + EXT_VIDEO_OTRAS) or tipo.startswith("video/"):
+        return "video"
+    if n.endswith(EXT_IMAGEN + EXT_IMAGEN_OTRAS) or tipo.startswith("image/"):
+        return "imagen"
+    return "archivo"
+
+
+def medio_de_archivo(url: str, nombre: str | None = None, tipo: str = "") -> Medio:
+    return Medio(url, tipo_por_nombre(nombre or urlparse(url).path, tipo))
+
+
+def nombre_de_disposicion(cabecera: str) -> str | None:
+    """El nombre del archivo que manda el servidor (Content-Disposition: attachment; filename=...)."""
+    if m := re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", cabecera or "", re.IGNORECASE):
+        return unquote(m.group(1).strip().strip('"'))
+    if m := re.search(r'filename\s*=\s*"?([^";]+)', cabecera or "", re.IGNORECASE):
+        return m.group(1).strip()
+    return None
+
+
+def texto_base64(valor) -> str | None:
+    """Algunos nombres de iCloud vienen en base64."""
+    if isinstance(valor, dict):
+        valor = valor.get("value")
+    if not isinstance(valor, str) or not valor:
+        return None
+    try:
+        texto = base64.b64decode(valor + "=" * (-len(valor) % 4), validate=True).decode("utf-8")
+        return texto if texto.isprintable() else None
+    except Exception:
+        return None
+
+
+def con_parametro(url: str, clave: str, valor: str) -> str:
+    p = urlparse(url)
+    q = {k: v for k, v in parse_qs(p.query, keep_blank_values=True).items() if k != clave}
+    q[clave] = [valor]
+    return p._replace(query=urlencode(q, doseq=True)).geturl()
 
 
 def es_video_de_youtube(url: str) -> bool:
@@ -342,6 +407,8 @@ def tipo_por_bytes(cabecera: bytes) -> str | None:
     if cabecera[4:8] == b"ftyp":
         if cabecera[8:12] in (b"avif", b"avis"):
             return "image/avif"
+        if cabecera[8:12] in (b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1"):
+            return "image/heic"  # fotos de iPhone
         return "video/quicktime" if cabecera[8:12] == b"qt  " else "video/mp4"
     if cabecera.startswith(b"\x1a\x45\xdf\xa3"):
         return "video/webm"
@@ -844,12 +911,14 @@ class SoloArte(discord.Client):
                 continue
             try:
                 viejos = sorted(tipo_de_archivo(a.filename) for a in m.attachments)
+                nube = es_de(host_de(url), DOMINIOS_ALMACENAMIENTO)  # antes salía el ícono de "archivo", no el archivo
                 medios, fuente = await self.medios_de_link(url)
-                if not medios or sorted(x.tipo for x in medios) == viejos:
+                if not medios or (sorted(x.tipo for x in medios) == viejos and not nube):
                     continue  # ya estaba bien (o ahora no sale nada): no se toca
                 pub = await self.armar_publicacion(medios, fuente, limite)
                 nuevos = sorted(tipo_de_archivo(n) for _, n in pub.archivos)
-                if not pub.archivos or nuevos == viejos or len(nuevos) < len(viejos) or len(agrupar(pub.archivos, limite)) > 1:
+                if (not pub.archivos or (nuevos == viejos and not nube) or len(nuevos) < len(viejos)
+                        or len(agrupar(pub.archivos, limite)) > 1):
                     continue
                 if any(a.filename.startswith("SPOILER_") for a in m.attachments):
                     pub.archivos = [(d, n if n.startswith("SPOILER_") else "SPOILER_" + n) for d, n in pub.archivos]
@@ -1099,8 +1168,9 @@ class SoloArte(discord.Client):
             async with self.http_session.get(url, headers={"User-Agent": ua}, allow_redirects=True) as r:
                 if r.status != 200:
                     return None
-                if r.content_type.startswith(("image/", "video/", "audio/")):
-                    return "", str(r.url)
+                if (r.content_type.startswith(("image/", "video/", "audio/")) or r.content_type in TIPOS_ARCHIVO
+                        or "attachment" in r.headers.get("Content-Disposition", "").lower()):
+                    return "", str(r.url)  # (un archivo que se descarga: no es una página)
                 datos = bytearray()
                 async for trozo in r.content.iter_chunked(65536):
                     datos += trozo
@@ -1113,13 +1183,57 @@ class SoloArte(discord.Client):
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return None
 
-    async def get_json(self, url: str) -> dict | None:
+    async def get_json(self, url: str, cabeceras: dict | None = None) -> dict | None:
         try:
-            async with self.http_session.get(url, headers={"User-Agent": UA_NAVEGADOR}) as r:
+            async with self.http_session.get(url, headers={"User-Agent": UA_NAVEGADOR, **(cabeceras or {})}) as r:
                 if r.status != 200:
                     return None
                 datos = await r.json(content_type=None)
                 return datos if isinstance(datos, dict) else None
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return None
+
+    async def post_json(self, url: str, datos, cabeceras: dict | None = None) -> tuple[int, dict | None]:
+        """POST con JSON. Devuelve (código, respuesta)."""
+        try:
+            async with self.http_session.post(url, data=json.dumps(datos),
+                                              headers={"User-Agent": UA_NAVEGADOR, "Content-Type": "application/json",
+                                                       **(cabeceras or {})}) as r:
+                try:
+                    respuesta = await r.json(content_type=None)
+                except (ValueError, aiohttp.ContentTypeError):
+                    respuesta = None
+                return r.status, respuesta if isinstance(respuesta, dict) else None
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return 0, None
+
+    async def sondear(self, url: str, referer: str | None = None) -> dict | None:
+        """Mira qué hay en un link sin bajarlo entero: su dirección final, su tipo y su nombre (si es un
+        archivo) o su HTML (si es una página)."""
+        cabeceras = {"User-Agent": UA_NAVEGADOR, "Range": "bytes=0-4095", **({"Referer": referer} if referer else {})}
+        try:
+            async with self.http_session.get(url, headers=cabeceras, allow_redirects=True) as r:
+                if r.status not in (200, 206):
+                    return None
+                tipo, final = r.content_type.lower(), str(r.url)
+                nombre = nombre_de_disposicion(r.headers.get("Content-Disposition", ""))
+                if not tipo.startswith("text/html"):
+                    cabecera = b""
+                    async for trozo in r.content.iter_chunked(4096):
+                        cabecera += trozo
+                        if len(cabecera) >= 512:
+                            break
+                    return {"final": final, "tipo": tipo_por_bytes(cabecera) or tipo, "nombre": nombre, "html": ""}
+                if r.status == 200:
+                    datos = bytearray()
+                    async for trozo in r.content.iter_chunked(65536):
+                        datos += trozo
+                        if len(datos) > 5 * 1024 * 1024:
+                            break
+                    return {"final": final, "tipo": "text/html", "nombre": None,
+                            "html": datos.decode("utf-8", "ignore") or " "}
+            res = await self.get_texto(url, UA_NAVEGADOR)  # (una página cortada no sirve: se pide entera)
+            return {"final": res[1], "tipo": "text/html", "nombre": None, "html": res[0] or " "} if res else None
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return None
 
@@ -1181,6 +1295,8 @@ class SoloArte(discord.Client):
             carpeta = Path(tmp)
             if medio.tipo == "imagen":
                 res = await self.descargar(self.urls_imagen(medio), carpeta / "entrada", max(limite, MAX_IMAGEN), referer)
+            elif medio.tipo == "archivo":  # (de iCloud, Google Drive...: puede ser una foto, un GIF o un video)
+                res = await self.descargar(self.urls_imagen(medio), carpeta / "entrada", MAX_DESCARGA, referer)
             else:
                 res = await self.obtener_video_local(medio, carpeta, limite, referer)
             if not res:
@@ -1414,6 +1530,8 @@ class SoloArte(discord.Client):
                 fuente = fuente or Fuente(url, "pixiv")
                 fuente.url, fuente.sitio = f"https://www.pixiv.net/artworks/{m.group(1)}", "pixiv"
                 return medios, fuente
+        if es_de(host, DOMINIOS_ALMACENAMIENTO):
+            return await self.de_almacenamiento(url)
         if medios := medio_directo(url):
             return medios, Fuente(url, nombre_sitio(host))
         if not VISTA_PREVIA_GENERICA:
@@ -1440,7 +1558,7 @@ class SoloArte(discord.Client):
             if host_de(final) != host and (es_de(host_de(final), DOMINIOS_PROPIOS) or medio_directo(final)):
                 return await self.medios_de_link(final, redirigido=True)
         if not res[0]:  # el link es directamente un archivo (sin extensión en la dirección)
-            return [Medio(res[1], "imagen")], Fuente(res[1], nombre_sitio(host_de(res[1])))  # se revisa al bajarlo
+            return [Medio(res[1], "archivo")], Fuente(res[1], nombre_sitio(host_de(res[1])))  # se revisa al bajarlo
         return await self.de_pagina(url, res, usar_ytdlp=not dedicado)
 
     async def de_ytdlp(self, url: str, sitio: str | None = None) -> tuple[list[Medio], Fuente | None]:
@@ -1785,10 +1903,308 @@ class SoloArte(discord.Client):
                 if otra and not (otra.nombre or otra.usuario):
                     otra.nombre, otra.usuario = fuente.nombre, fuente.usuario
                 return medios, otra
+        if es_pagina_de_video or not imgs:  # un <video> en la página (reproductores sencillos)
+            for v in re.findall(r'<(?:video|source)\b[^>]*\bsrc="([^"]+)"', html, re.IGNORECASE):
+                v = urljoin(final, unescape(v))
+                if es_http(v) and urlparse(v).path.lower().endswith(EXT_VIDEO + EXT_VIDEO_OTRAS + (".m3u8",)):
+                    return medio_directo(v) or [Medio(v, "video")], fuente
         if es_pagina_de_video:
             return [], fuente  # es un video que no se pudo bajar: su miniatura no es el arte
         return [Medio(i, "imagen") for i in imgs[:4]], fuente
 
+
+    # ------------------------------------------------------------ Archivos en la nube (iCloud, Drive, Dropbox...)
+    async def de_almacenamiento(self, url: str) -> tuple[list[Medio], Fuente]:
+        """Links para compartir un archivo guardado en la nube o en una app: se baja el archivo de verdad.
+        (La vista previa de esas páginas es solo un ícono de "archivo": nunca se publica.)"""
+        host, p = host_de(url), urlparse(url)
+        sitio = next(n for d, n in SITIOS_ALMACENAMIENTO.items() if es_de(host, (d,)))
+        fuente = Fuente(url, sitio)
+        medios: list[Medio] = []
+        try:
+            if sitio == "iCloud":
+                medios = await self.de_icloud(url, fuente)
+            elif sitio == "Google Drive":
+                medios = await self.de_google_drive(url)
+            elif sitio == "Dropbox":
+                medios = await self.de_dropbox(url)
+            elif sitio == "OneDrive":
+                medios = await self.de_onedrive(url)
+            elif sitio == "MediaFire":
+                medios = await self.de_mediafire(url)
+            elif sitio == "Pixeldrain":
+                medios = await self.de_pixeldrain(p.path)
+            elif sitio == "Box":
+                medios = await self.de_box(url)
+            elif sitio == "WeTransfer":
+                medios = await self.de_wetransfer(url)
+            elif sitio == "pCloud":
+                medios = await self.de_pcloud(url)
+            elif sitio == "Google Fotos":
+                medios = await self.de_google_fotos(url)
+            elif sitio == "Telegram":
+                return await self.de_telegram(url, fuente)
+        except Exception:
+            log.exception("No pude leer el link de %s: %s", sitio, url[:100])
+            medios = []
+        medios = medios[:MAX_ARCHIVOS_POR_ENVIO]
+        if sitio in ("MEGA", "Gofile", "TeraBox"):
+            fuente.motivo = (f"{sitio} no deja bajar sus archivos sin su página o su app. Comparte el link de la "
+                             "publicación original o sube la imagen directamente. ")
+        else:  # (por si el archivo no se puede bajar o no es una imagen, un GIF ni un video)
+            fuente.motivo = (f"no pude bajar el archivo de {fuente.sitio}. Revisa que el link sea público (que "
+                             "cualquiera con el link pueda verlo), que no haya vencido y que sea una imagen, un GIF o un video. ")
+        log.info("%s: %d archivo(s) en %s", fuente.sitio, len(medios), url[:80])
+        return medios, fuente
+
+    async def de_icloud(self, url: str, fuente: Fuente) -> list[Medio]:
+        """iCloud: archivos de iCloud Drive, Mail Drop, álbumes compartidos y fotos compartidas con link."""
+        p = urlparse(url)
+        ruta, fragmento = p.path, unquote(p.fragment or "")
+        if m := re.match(r"/iclouddrive/([0-9A-Za-z_-]{10,})", ruta):
+            fuente.sitio = "iCloud Drive"
+            return await self.icloud_drive(m.group(1), fragmento)
+        if ruta.startswith("/attachment") and (u := parse_qs(p.query).get("u")):  # Mail Drop
+            nombre = (parse_qs(p.query).get("f") or ["archivo"])[0]
+            fuente.sitio = "iCloud Mail Drop"
+            return [medio_de_archivo(u[0].replace("${f}", quote(nombre)), nombre)] if es_http(u[0]) else []
+        if ruta.startswith("/sharedalbum"):
+            fuente.sitio = "iCloud Fotos"
+            token, _, foto = fragmento.lstrip("#/").partition(";")
+            return await self.icloud_album(token, foto, fuente)
+        guid = None
+        if host_de(url) == "share.icloud.com" and (m := re.match(r"/photos/([0-9A-Za-z_-]{10,})", ruta)):
+            guid = m.group(1)
+        elif ruta.startswith("/photos") and (m := re.match(r"/?([0-9A-Za-z_-]{10,})", fragmento.lstrip("#/"))):
+            guid = m.group(1)
+        if guid:
+            fuente.sitio = "iCloud Fotos"
+            return await self.icloud_fotos(guid)
+        return []
+
+    async def icloud_drive(self, guid: str, nombre_link: str) -> list[Medio]:
+        """iCloud Drive: CloudKit da el link de descarga del archivo compartido (el mismo que usa icloud.com)."""
+        codigo, datos = await self.post_json(CK_RESOLVER.format("com.apple.cloudkit"),
+                                             {"shortGUIDs": [{"value": guid}]}, CABECERAS_ICLOUD)
+        raiz = ((datos or {}).get("results") or [{}])[0].get("rootRecord") or {}
+        campos = raiz.get("fields") or {}
+        archivo = (campos.get("fileContent") or {}).get("value") or {}
+        enlace = archivo.get("downloadURL")
+        if not es_http(enlace):
+            log.info("iCloud Drive no dio el archivo (código %s); ¿es una carpeta o un link privado?", codigo)
+            return []
+        extension = str((campos.get("extension") or {}).get("value") or "").strip(".")
+        nombre = nombre_link or texto_base64(campos.get("encryptedBasename")) or "archivo"
+        if extension and not nombre.lower().endswith("." + extension.lower()):
+            nombre += "." + extension
+        return [medio_de_archivo(enlace.replace("${f}", quote(nombre)), nombre)]
+
+    async def icloud_album(self, token: str, foto: str, fuente: Fuente) -> list[Medio]:
+        """Álbum compartido de Fotos de iCloud (icloud.com/sharedalbum/#B0...): fotos y videos en su máxima calidad."""
+        if not re.fullmatch(r"[0-9A-Za-z]{10,}", token):
+            return []
+        particion = 0
+        for letra in token[1] if token[0] == "A" else token[1:3]:
+            particion = particion * 62 + BASE62.index(letra)
+        base = f"https://p{particion:02d}-sharedstreams.icloud.com/{token}/sharedstreams/"
+        codigo, datos = await self.post_json(base + "webstream", {"streamCtag": None}, CABECERAS_ICLOUD)
+        if codigo == 330 and (otro := (datos or {}).get("X-Apple-MMe-Host")):  # el álbum vive en otro servidor
+            base = f"https://{otro}/{token}/sharedstreams/"
+            codigo, datos = await self.post_json(base + "webstream", {"streamCtag": None}, CABECERAS_ICLOUD)
+        if codigo != 200 or not datos:
+            return []
+        dueno = " ".join(filter(None, (datos.get("userFirstName"), datos.get("userLastName")))).strip()
+        fuente.nombre = dueno or None
+        elegidos: dict[str, tuple[str, str]] = {}  # foto → (checksum de la mejor versión, tipo)
+        for f in datos.get("photos") or []:
+            if not isinstance(f, dict) or not f.get("photoGuid") or (foto and f["photoGuid"] != foto):
+                continue
+            es_video = f.get("mediaAssetType") == "video"
+            versiones = [(int(d.get("fileSize") or 0), d["checksum"]) for k, d in (f.get("derivatives") or {}).items()
+                         if isinstance(d, dict) and d.get("checksum") and not (es_video and k == "PosterFrame")]
+            if versiones:
+                elegidos[f["photoGuid"]] = (max(versiones)[1], "video" if es_video else "archivo")
+            if len(elegidos) >= MAX_ARCHIVOS_POR_ENVIO:
+                break
+        if not elegidos:
+            return []
+        _, urls = await self.post_json(base + "webasseturls", {"photoGuids": list(elegidos)}, CABECERAS_ICLOUD)
+        items = (urls or {}).get("items") or {}
+        medios = []
+        for suma, tipo in elegidos.values():
+            item = items.get(suma) or {}
+            if item.get("url_location") and item.get("url_path"):
+                medios.append(Medio(f"https://{item['url_location']}{item['url_path']}", tipo))
+        return medios
+
+    async def icloud_fotos(self, guid: str) -> list[Medio]:
+        """Foto o video compartido con "Copiar enlace de iCloud" (share.icloud.com/photos/...)."""
+        _, datos = await self.post_json(CK_RESOLVER.format("com.apple.photos.cloud"),
+                                        {"shortGUIDs": [{"value": guid}]}, CABECERAS_ICLOUD)
+        medios = []
+        for resultado in (datos or {}).get("results") or []:
+            for registro in [resultado.get("rootRecord")] + list(resultado.get("ancestorRecords") or []):
+                if medio := self.mejor_version_icloud((registro or {}).get("fields") or {}):
+                    medios.append(medio)
+        return medios
+
+    @staticmethod
+    def mejor_version_icloud(campos: dict) -> Medio | None:
+        """De las versiones de una foto de iCloud: el video completo si es un video; si no, la foto en JPG
+        a tamaño completo (o la original)."""
+        versiones = {k: v["value"] for k, v in campos.items()
+                     if isinstance(v, dict) and isinstance(v.get("value"), dict) and es_http(v["value"].get("downloadURL"))}
+        videos = sorted((int(v.get("size") or 0), k) for k, v in versiones.items() if "vid" in k.lower())
+        if videos:
+            return Medio(versiones[videos[-1][1]]["downloadURL"].replace("${f}", "video.mov"), "video")
+        for clave in ("resJPEGFullRes", "resOriginalRes"):
+            if clave in versiones:
+                return Medio(versiones[clave]["downloadURL"].replace("${f}", "foto"), "archivo")
+        if versiones:
+            mayor = max(versiones, key=lambda k: int(versiones[k].get("size") or 0))
+            return Medio(versiones[mayor]["downloadURL"].replace("${f}", "archivo"), "archivo")
+        return None
+
+    async def de_google_drive(self, url: str) -> list[Medio]:
+        p = urlparse(url)
+        m = re.search(r"/d/([\w-]{20,})", p.path)
+        archivo_id = m.group(1) if m else (parse_qs(p.query).get("id") or [None])[0]
+        if not archivo_id or "/folders/" in p.path:
+            return []  # (una carpeta o un documento de texto)
+        enlace = f"https://drive.usercontent.google.com/download?id={quote(archivo_id)}&export=download&confirm=t"
+        datos = await self.sondear(enlace)
+        if datos and datos["html"]:  # archivos grandes: el aviso de "no se pudo revisar si tiene virus" trae el link
+            form = re.search(r'<form[^>]*id="download-form"[^>]*action="([^"]+)"(.*?)</form>', datos["html"], re.S)
+            if not form:
+                return []
+            campos = dict(re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form.group(2)))
+            enlace = unescape(form.group(1)) + "?" + urlencode(campos)
+            datos = await self.sondear(enlace)
+        if not datos or datos["html"]:
+            return []
+        return [medio_de_archivo(enlace, datos["nombre"], datos["tipo"])]
+
+    async def de_dropbox(self, url: str) -> list[Medio]:
+        p = urlparse(url)
+        if p.path.startswith(("/sh/", "/scl/fo/")):
+            return []  # carpetas
+        enlace = url if es_de(host_de(url), ("dropboxusercontent.com",)) else con_parametro(url, "dl", "1")
+        datos = await self.sondear(enlace)
+        if not datos or datos["html"]:
+            return []
+        return [medio_de_archivo(enlace, datos["nombre"] or unquote(p.path.rsplit("/", 1)[-1]), datos["tipo"])]
+
+    async def de_onedrive(self, url: str) -> list[Medio]:
+        if es_de(host_de(url), ("sharepoint.com",)):  # OneDrive del trabajo o la escuela
+            candidatos = [con_parametro(url, "download", "1")]
+        else:
+            res = await self.get_texto(url, UA_NAVEGADOR)  # 1drv.ms → onedrive.live.com/...
+            q = parse_qs(urlparse(res[1] if res else url).query)
+            candidatos = []
+            if q.get("resid") and q.get("authkey"):
+                candidatos.append("https://onedrive.live.com/download?" + urlencode(
+                    {"cid": (q.get("cid") or [""])[0], "resid": q["resid"][0], "authkey": q["authkey"][0]}))
+            codigo = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
+            candidatos.append(f"https://api.onedrive.com/v1.0/shares/u!{codigo}/root/content")
+        for enlace in candidatos:
+            datos = await self.sondear(enlace)
+            if datos and not datos["html"] and datos["tipo"].startswith(("image/", "video/")):
+                return [medio_de_archivo(enlace, datos["nombre"], datos["tipo"])]
+        return []
+
+    async def de_mediafire(self, url: str) -> list[Medio]:
+        res = await self.get_texto(url, UA_NAVEGADOR)
+        html = res[0] if res else ""
+        enlace = None
+        if m := re.search(r'href="(https?://download[^"]*\.mediafire\.com/[^"]+)"', html):
+            enlace = unescape(m.group(1))
+        elif m := re.search(r'data-scrambled-url="([A-Za-z0-9+/=]+)"', html):
+            enlace = texto_base64(m.group(1))
+        return [medio_de_archivo(enlace, unquote(enlace.rsplit("/", 1)[-1]))] if es_http(enlace) else []
+
+    async def de_pixeldrain(self, ruta: str) -> list[Medio]:
+        if m := re.match(r"/u/(\w+)", ruta):
+            return [Medio(f"https://pixeldrain.com/api/file/{m.group(1)}", "archivo")]
+        if m := re.match(r"/l/(\w+)", ruta):
+            datos = await self.get_json(f"https://pixeldrain.com/api/list/{m.group(1)}")
+            return [medio_de_archivo(f"https://pixeldrain.com/api/file/{f['id']}", f.get("name"), f.get("mime_type", ""))
+                    for f in (datos or {}).get("files") or [] if isinstance(f, dict) and f.get("id")]
+        return []
+
+    async def de_box(self, url: str) -> list[Medio]:
+        p = urlparse(url)
+        if "/shared/static/" in p.path:  # ya es el archivo
+            return [medio_de_archivo(url)]
+        m = re.match(r"/s/(\w+)", p.path)
+        res = await self.get_texto(url, UA_NAVEGADOR) if m else None
+        html = res[0] if res else ""
+        archivo = re.search(r'"typedID"\s*:\s*"f_(\d+)"', html) or re.search(r'"itemID"\s*:\s*(\d+)', html)
+        if not (m and archivo):
+            return []
+        return [Medio(f"https://app.box.com/index.php?rm=box_download_shared_file&shared_name={m.group(1)}"
+                      f"&file_id=f_{archivo.group(1)}", "archivo")]
+
+    async def de_wetransfer(self, url: str) -> list[Medio]:
+        res = await self.get_texto(url, UA_NAVEGADOR)  # we.tl/... → wetransfer.com/downloads/<id>/<hash>
+        partes = [x for x in urlparse(res[1] if res else url).path.split("/") if x]
+        if len(partes) < 3 or partes[0] != "downloads":
+            return []
+        cuerpo = {"security_hash": partes[-1], "intent": "entire_transfer"}
+        if len(partes) == 4:
+            cuerpo["recipient_id"] = partes[2]
+        _, datos = await self.post_json(f"https://wetransfer.com/api/v4/transfers/{partes[1]}/download", cuerpo,
+                                        {"X-Requested-With": "XMLHttpRequest"})
+        enlace = (datos or {}).get("direct_link")
+        return [Medio(enlace, "archivo")] if es_http(enlace) else []  # (si son varios archivos es un .zip: no sirve)
+
+    async def de_pcloud(self, url: str) -> list[Medio]:
+        codigo = (parse_qs(urlparse(url).query).get("code") or [None])[0]
+        if not codigo:
+            return []
+        for api in ("api.pcloud.com", "eapi.pcloud.com"):  # (cuentas de EE. UU. y de Europa)
+            datos = await self.get_json(f"https://{api}/getpublinkdownload?code={quote(codigo)}")
+            if datos and datos.get("result") == 0 and datos.get("hosts") and datos.get("path"):
+                return [medio_de_archivo(f"https://{datos['hosts'][0]}{datos['path']}", datos["path"].rsplit("/", 1)[-1])]
+        return []
+
+    async def de_google_fotos(self, url: str) -> list[Medio]:
+        """Google Fotos (photos.app.goo.gl o photos.google.com/share): las fotos en su calidad original y los
+        videos completos."""
+        res = await self.get_texto(url, UA_NAVEGADOR)
+        if not res or not res[0]:
+            return []
+        html, final = res
+        if "/photo/" in urlparse(final).path:  # una sola foto: la de la vista previa
+            imagen = primer_meta(meta_tags(html), "og:image") or ""
+            bases = re.findall(r"https://lh3\.googleusercontent\.com/pw/[A-Za-z0-9_-]{30,}", imagen)
+        else:  # un álbum: todas sus fotos (en orden)
+            bases = re.findall(r"https://lh3\.googleusercontent\.com/pw/[A-Za-z0-9_-]{30,}", html)
+        medios = []
+        for base in list(dict.fromkeys(bases))[:MAX_ARCHIVOS_POR_ENVIO]:
+            datos = await self.sondear(base + "=dv")  # (=dv: el video; =d: la foto original)
+            medios.append(Medio(base + "=dv", "video") if datos and datos["tipo"].startswith("video/")
+                          else Medio(base + "=d", "archivo"))
+        return medios
+
+    async def de_telegram(self, url: str, fuente: Fuente) -> tuple[list[Medio], Fuente]:
+        """Publicaciones de canales públicos de Telegram (t.me/canal/123): sus fotos y videos."""
+        m = re.match(r"/(?:s/)?([A-Za-z0-9_]{4,})/(\d+)", urlparse(url).path)
+        if not m:
+            return [], fuente
+        fuente.url = f"https://t.me/{m.group(1)}/{m.group(2)}"
+        res = await self.get_texto(fuente.url + "?embed=1&mode=tme", UA_NAVEGADOR)
+        html = res[0] if res else ""
+        if autor := re.search(r'class="tgme_widget_message_owner_name"[^>]*>(?:<span[^>]*>)?([^<]+)', html):
+            fuente.nombre = unescape(autor.group(1)).strip()
+        if foto := re.search(r'tgme_widget_message_user_photo[^>]*>\s*<img[^>]+src="([^"]+)"', html):
+            fuente.avatar = unescape(foto.group(1))
+        fuente.usuario = m.group(1)
+        medios = []  # (en el orden de la publicación; las miniaturas de los videos no)
+        for v in re.finditer(r'<video[^>]+src="([^"]+)"|tgme_widget_message_photo_wrap[^>]*background-image:url\(\'([^\']+)\'\)', html):
+            medios.append(Medio(unescape(v.group(1)), "video") if v.group(1) else Medio(unescape(v.group(2)), "imagen"))
+        if not medios:
+            fuente.motivo = "esa publicación de Telegram no tiene fotos ni videos públicos. "
+        return medios[:MAX_ARCHIVOS_POR_ENVIO], fuente
 
 # ================================================================ Inicio
 _candado = None
