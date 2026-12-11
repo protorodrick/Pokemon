@@ -12,8 +12,9 @@ NOMBRE=solo-arte
 FORMA=VM.Standard.A1.Flex
 OCPUS=1
 MEMORIA=1
-MINUTOS_REINTENTO="${MINUTOS_REINTENTO:-15}"
-ESPERA_REINTENTO="${ESPERA_REINTENTO:-60}"
+MINUTOS_REINTENTO="${MINUTOS_REINTENTO:-45}"  # (Cloud Shell se cierra tras 60 minutos sin usarlo)
+ESPERA_REINTENTO="${ESPERA_REINTENTO:-90}"    # segundos entre cada vuelta por todas las zonas
+PAUSA_ZONAS="${PAUSA_ZONAS:-10}"              # segundos entre zona y zona (Oracle limita los intentos seguidos)
 MINUTOS_INSTALACION="${MINUTOS_INSTALACION:-15}"
 export SUPPRESS_LABEL_WARNING=True
 
@@ -88,9 +89,11 @@ else
   ZONAS=$(oci iam availability-domain list -c "$C" --query "join(' ', data[].name)" --raw-output 2>"$ERR")
   vacio "$ZONAS" && fallar_oci "No pude ver las zonas de tu region."
   paso "Creando el servidor (Ampere, $OCPUS OCPU, $MEMORIA GB, Ubuntu 24.04)..."
-  fin=$((SECONDS + MINUTOS_REINTENTO * 60)); intentos=0
+  fin=$((SECONDS + MINUTOS_REINTENTO * 60)); intentos=0; espera=$ESPERA_REINTENTO
   while vacio "${ID:-}"; do
+    frenar=no
     for ZONA in $ZONAS; do
+      [ "$intentos" -gt 0 ] && sleep "$PAUSA_ZONAS"
       intentos=$((intentos + 1))
       salida=$(oci --no-retry compute instance launch -c "$C" --availability-domain "$ZONA" --display-name "$NOMBRE" \
         --shape "$FORMA" --shape-config "{\"ocpus\": $OCPUS, \"memoryInGBs\": $MEMORIA}" --image-id "$IMAGEN" \
@@ -99,7 +102,8 @@ else
         --query 'data.id' --raw-output 2>"$ERR")
       case "$salida" in ocid1.instance*) ID="$salida"; break ;; esac
       case "$(cat "$ERR")" in
-        *[Cc]apacity*) echo "   (zona $ZONA: Oracle no tiene servidores gratis libres ahora)" ;;
+        *[Cc]apacity*) echo "   (zona ${ZONA##*:}: Oracle no tiene servidores gratis libres ahora)" ;;
+        *TooManyRequests*|*'"status": 429'*) echo "   (Oracle pide ir mas despacio: espero un poco mas)"; frenar=si; break ;;
         *[Ll]imit*|*[Qq]uota*) fallar_oci "Oracle dice que tu cuenta no tiene cupo para este servidor. Si acabas de crear la cuenta,
       espera unos 30 minutos (Oracle termina de activarla) y vuelve a pegar el comando. Si no, mandame una captura." ;;
         *) fallar_oci "Oracle no acepto crear el servidor (mensaje de arriba). Mandame una captura." ;;
@@ -107,9 +111,11 @@ else
     done
     vacio "${ID:-}" || break
     [ "$SECONDS" -ge "$fin" ] && fallar "Ahora mismo Oracle no tiene servidores gratis libres (pasa seguido; no es un error tuyo).
-      Vuelve a pegar el MISMO comando mas tarde (por ejemplo en unas horas o de noche): sigue desde aqui."
-    echo "   Reintento en $ESPERA_REINTENTO segundos... (intento $intentos; puedes dejar esta pagina abierta)"
-    sleep "$ESPERA_REINTENTO"
+      Mas tarde (mejor de noche o temprano en la manana) abre otra vez preparar_servidor.bat y pega
+      de nuevo aqui: sigue desde donde quedo, sin repetir nada."
+    if [ "$frenar" = si ]; then espera=$((espera * 2)); [ "$espera" -gt 600 ] && espera=600; else espera=$ESPERA_REINTENTO; fi
+    echo "   Reintento en $espera segundos... (intento $intentos, llevo $((SECONDS / 60)) de $MINUTOS_REINTENTO minutos; deja esta pagina abierta)"
+    sleep "$espera"
   done
   paso "Servidor creado. Esperando a que encienda..."
   oci compute instance get --instance-id "$ID" --wait-for-state RUNNING --max-wait-seconds 900 >/dev/null 2>&1
