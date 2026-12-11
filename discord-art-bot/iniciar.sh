@@ -10,5 +10,5 @@ fi
 [ -d .venv ] || python3 -m venv .venv
 . .venv/bin/activate
 pip install -q --disable-pip-version-check -r requirements.txt
-pip install -q --disable-pip-version-check -U "yt-dlp[default]"
+pip install -q --disable-pip-version-check -U "yt-dlp[default,deno,curl-cffi]" || pip install -q --disable-pip-version-check -U "yt-dlp[default]"
 exec python bot.py

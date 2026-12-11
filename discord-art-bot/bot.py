@@ -45,8 +45,20 @@ except Exception:
 
 try:  # yt-dlp saca los videos de casi cualquier página (YouTube, Reddit, Tumblr, Bluesky...)
     import yt_dlp
+    from yt_dlp.extractor import gen_extractor_classes
 except Exception:
     yt_dlp = None
+
+try:  # Deno: YouTube lo necesita para entregar sus videos (se instala solo con iniciar.bat)
+    import deno as _deno
+
+    DENO = _deno.find_deno_bin()
+except Exception:
+    DENO = shutil.which("deno")
+
+VERSION = "2026.12.11-3"
+URL_VERSION = ("https://raw.githubusercontent.com/protorodrick/Pokemon/"
+               "claude/discord-art-channel-images-perluq/discord-art-bot/bot.py")
 
 
 def _si(valor: str | None, defecto: bool) -> bool:
@@ -77,6 +89,7 @@ MAX_ARCHIVOS_POR_ENVIO = 10  # límite de Discord
 MAX_DESCARGA = 300 * 1024 * 1024  # no bajar videos de más de 300 MB
 MAX_SEGUNDOS_VIDEO = 15 * 60  # videos más largos no se intentan (no cabrían en Discord)
 MINUTOS_REVISION = 3  # cada cuánto se vuelve a revisar los canales (por si algo se escapó)
+VERSION_REPARACION = 1  # al subirlo, el bot vuelve a revisar una vez lo que publicó antes
 ARCHIVO_ESTADO = Path(__file__).with_name("estado.json")  # canales activados y hasta dónde se revisaron
 PUERTO_CANDADO = 47613  # para no abrir el bot dos veces a la vez
 TEXTO_REGLA = ("En este canal solo se pueden publicar **imágenes** (desde tu PC o la galería del celular) "
@@ -153,6 +166,7 @@ class Medio:
     variantes: list[tuple[int, str]] = field(default_factory=list)  # (bitrate, url) de un video
     hls: bool = False  # video por partes (.m3u8): se baja con ffmpeg
     ytdlp: bool = False  # se baja con yt-dlp desde la página
+    pagina: str | None = None  # si el link directo falla, se intenta con yt-dlp desde esta página
 
 
 @dataclass
@@ -200,6 +214,16 @@ def favicon(host: str) -> str:
     return f"https://www.google.com/s2/favicons?domain={quote(host)}&sz=64"
 
 
+def parece_avatar(url: str) -> bool:
+    """Fotos de perfil y logos de la página: nunca se publican como si fueran el arte."""
+    return bool(re.search(r"avatar|profile_images|profile[-_]?pic|favicon|/pfp", url, re.IGNORECASE))
+
+
+def tipo_de_archivo(nombre: str) -> str:
+    n = nombre.lower()
+    return "gif" if n.endswith(".gif") else "video" if n.endswith(EXT_VIDEO) else "imagen"
+
+
 def extraer_urls(texto: str) -> list[str]:
     urls = []
     for u in RE_URL.findall(texto or ""):
@@ -242,6 +266,13 @@ def urls_meta(tags, base: str, *claves) -> list[str]:
         if urls:
             return urls
     return []
+
+
+RE_ATRIB_M3U8 = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
+
+
+def atributos_m3u8(linea: str) -> dict:
+    return {k: v.strip('"') for k, v in RE_ATRIB_M3U8.findall(linea.split(":", 1)[-1])}
 
 
 def tipo_por_bytes(cabecera: bytes) -> str | None:
@@ -384,7 +415,7 @@ async def convertir_video(entrada: Path, limite: int, duracion: float | None, ca
             total_kbps = limite * 8 / 1000 / duracion * factor
             audio_kbps = 128 if total_kbps > 2000 else 96 if total_kbps > 600 else 64
             video_kbps = int(min(total_kbps - audio_kbps, 8000))
-            if video_kbps < 250:
+            if video_kbps < 200:
                 log.info("El video dura demasiado (%.0f s) para caber en %d MB con buena calidad; se omite.",
                          duracion, limite // 1048576)
                 return None
@@ -429,6 +460,21 @@ class _SilencioYtdlp:  # los errores de yt-dlp se manejan aquí; no hace falta m
 
 OPCIONES_YTDLP = {"quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True,
                   "playlist_items": "1", "socket_timeout": 30, "logger": _SilencioYtdlp()}
+if DENO:
+    OPCIONES_YTDLP["js_runtimes"] = {"deno": {"path": DENO}}
+# Páginas que el bot ya maneja por su cuenta
+_EXTRACTORES_PROPIOS = {"Generic", "Twitter", "TwitterBroadcast", "TwitterCard", "TwitterShortener",
+                        "Instagram", "InstagramIOS", "InstagramStory", "InstagramUser", "TikTok", "TikTokVM",
+                        "Bluesky", "Pixiv"}
+_extractores = None
+
+
+def _ytdlp_dedicado(url: str) -> bool:
+    """¿yt-dlp conoce esta página en particular (YouTube, Vimeo, Twitch, Reddit...)?"""
+    global _extractores
+    if _extractores is None:
+        _extractores = [ie for ie in gen_extractor_classes() if ie.ie_key() not in _EXTRACTORES_PROPIOS]
+    return any(ie.suitable(url) and ie.working() for ie in _extractores)
 
 
 def _ytdlp_info(url: str) -> dict | None:
@@ -439,13 +485,14 @@ def _ytdlp_info(url: str) -> dict | None:
     return info
 
 
-def _ytdlp_bajar(url: str, carpeta: Path) -> Path | None:
+def _ytdlp_bajar(url: str, carpeta: Path, alto: int = 1080) -> Path | None:
+    h = f"[height<={alto}]"
     opciones = {
         **OPCIONES_YTDLP,
         "outtmpl": str(carpeta / "ytdlp.%(ext)s"),
-        # Preferir H.264 + AAC (el formato más compatible); si no hay, lo mejor hasta 1080p
-        "format": ("bv*[vcodec^=avc1][height<=1080]+ba[acodec^=mp4a]/b[vcodec^=avc1][height<=1080]/"
-                   "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b"),
+        # Preferir H.264 + AAC (el formato más compatible), de una calidad que quepa en Discord
+        "format": (f"bv*[vcodec^=avc1]{h}+ba[acodec^=mp4a]/b[vcodec^=avc1]{h}/"
+                   f"bv*{h}+ba/b{h}/wv*+ba/w"),
         "merge_output_format": "mp4",
         "max_filesize": MAX_DESCARGA,
     }
@@ -465,7 +512,7 @@ def cargar_estado() -> dict:
         datos = {}
     if "revisado" not in datos:  # formato anterior: {canal: último mensaje revisado}
         datos = {"revisado": {k: v for k, v in datos.items() if str(k).isdigit()}}
-    return {"revisado": datos["revisado"]}
+    return {"revisado": datos["revisado"], "reparado": datos.get("reparado") or {}}
 
 
 def guardar_estado(estado: dict):
@@ -497,7 +544,7 @@ class SoloArte(discord.Client):
         self.fallos: dict[int, int] = {}  # mensajes que no se pudieron publicar (se reintentan)
 
     async def setup_hook(self):
-        self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25))
+        self.http_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25), trust_env=True)
 
     async def close(self):
         if self.http_session:
@@ -520,6 +567,13 @@ class SoloArte(discord.Client):
             ("Leer el historial de mensajes", p.read_message_history),
         ) if not ok]
 
+    async def buscar_actualizacion(self):
+        """Avisa en la ventana si hay una versión más nueva del bot en GitHub."""
+        res = await self.get_texto(URL_VERSION, UA_NAVEGADOR)
+        m = re.search(r'^VERSION = "([^"]+)"', res[0], re.M) if res else None
+        if m and m.group(1) != VERSION:
+            print(f"\n*** Hay una versión nueva del bot ({m.group(1)}). Cierra esta ventana y abre actualizar.bat\n")
+
     async def borrar_comandos_viejos(self):
         """Quita de los servidores el comando /solo-arte de la versión anterior (ya no se usa)."""
         try:
@@ -539,10 +593,13 @@ class SoloArte(discord.Client):
 
     # ------------------------------------------------------------ Arranque
     async def on_ready(self):
-        log.info("Conectado como %s", self.user)
+        log.info("Conectado como %s — Bot Solo Arte versión %s", self.user, VERSION)
         if not self.comandos_borrados:
             self.comandos_borrados = True
             asyncio.create_task(self.borrar_comandos_viejos())
+            asyncio.create_task(self.buscar_actualizacion())
+            log.info("Herramientas: ffmpeg %s · yt-dlp %s · deno %s", "✓" if FFMPEG else "✗ FALTA",
+                     yt_dlp.version.__version__ if yt_dlp else "✗ FALTA", "✓" if DENO else "✗ FALTA")
 
         self.canales_ok.clear()
         self.revisar_acceso(avisar_problemas=True)
@@ -611,6 +668,10 @@ class SoloArte(discord.Client):
             return
         self.limpiando.add(canal.id)
         try:
+            try:
+                await self.reparar_canal(canal)
+            except Exception:
+                log.exception("No pude revisar las publicaciones anteriores de #%s", canal.name)
             cid = str(canal.id)
             desde = self.estado["revisado"].get(cid)
             if not desde:
@@ -641,6 +702,57 @@ class SoloArte(discord.Client):
             log.warning("No pude leer el historial de #%s: %s", canal.name, e)
         finally:
             self.limpiando.discard(canal.id)
+
+    async def reparar_canal(self, canal: discord.TextChannel):
+        """Una sola vez por versión: revisa lo que el bot publicó antes con versiones viejas y, si ahora
+        se puede sacar algo mejor del mismo link (p. ej. el video en vez de la foto de perfil, o un GIF
+        que quedó como video), lo cambia ahí mismo, sin moverlo de lugar ni perder las reacciones."""
+        cid = str(canal.id)
+        if self.estado["reparado"].get(cid, 0) >= VERSION_REPARACION:
+            return
+        try:
+            wh = await self.obtener_webhook(canal)
+        except discord.HTTPException:
+            return
+        log.info("Revisando publicaciones anteriores del bot en #%s por si alguna quedó mal...", canal.name)
+        limite, arregladas = canal.guild.filesize_limit, 0
+        async for m in canal.history(limit=None, oldest_first=True):
+            if not self.es_canal_arte(canal.id):
+                return
+            propio = m.webhook_id == wh.id or (m.author.id == self.user.id and not m.webhook_id)
+            if not propio or not m.attachments or not m.embeds:
+                continue
+            autor = m.embeds[0].author
+            url = getattr(autor, "url", None)
+            if not url:
+                continue
+            try:
+                viejos = sorted(tipo_de_archivo(a.filename) for a in m.attachments)
+                medios, _ = await self.medios_de_link(url)
+                if not medios or sorted(x.tipo for x in medios) == viejos and len(medios) == len(viejos):
+                    continue
+                pub = await self.publicacion_de_link(url, limite)
+                if not pub or not pub.archivos:
+                    continue
+                nuevos = sorted(tipo_de_archivo(n) for _, n in pub.archivos)
+                if nuevos == viejos or len(nuevos) < len(viejos) or len(agrupar(pub.archivos, limite)) > 1:
+                    continue
+                if any(a.filename.startswith("SPOILER_") for a in m.attachments):
+                    pub.archivos = [(d, n if n.startswith("SPOILER_") else "SPOILER_" + n) for d, n in pub.archivos]
+                archivos = [discord.File(io.BytesIO(d), filename=n) for d, n in pub.archivos]
+                embed = embed_fuente(pub.fuente) if pub.fuente else m.embeds[0]
+                if m.webhook_id:
+                    await wh.edit_message(m.id, attachments=archivos, embed=embed)
+                else:
+                    await m.edit(attachments=archivos, embed=embed)
+                arregladas += 1
+                log.info("#%s: arreglé una publicación anterior (%s → %s) ✓", canal.name,
+                         ", ".join(viejos), describir(pub.archivos))
+            except Exception:
+                log.exception("No pude revisar una publicación anterior (%s)", url[:80])
+        self.estado["reparado"][cid] = VERSION_REPARACION
+        guardar_estado(self.estado)
+        log.info("Publicaciones anteriores de #%s revisadas: %d arreglada(s) ✓", canal.name, arregladas)
 
     def es_canal_arte(self, cid: int) -> bool:
         return cid in self.canales_arte()
@@ -907,6 +1019,9 @@ class SoloArte(discord.Client):
         medios, fuente = await self.medios_de_link(url)
         if not medios:
             return None
+        animados = [m for m in medios if m.tipo in ("video", "gif") and not m.ytdlp]
+        if len(animados) == 1 and fuente and fuente.url and fuente.url != animados[0].url:
+            animados[0].pagina = fuente.url  # si el link directo falla, yt-dlp lo intenta desde la publicación
         archivos = []
         for medio in medios:
             try:
@@ -925,7 +1040,7 @@ class SoloArte(discord.Client):
             carpeta = Path(tmp)
 
             if medio.tipo == "imagen":
-                urls = [medio.url]
+                urls = [medio.url] + [u for _, u in medio.variantes if u != medio.url]
                 if "pbs.twimg.com/media/" in medio.url:  # mejor calidad de Twitter primero
                     base = medio.url.split("?")[0]
                     urls = [base + "?name=orig", base + "?name=4096x4096", base + "?name=large", medio.url]
@@ -992,27 +1107,142 @@ class SoloArte(discord.Client):
 
     async def obtener_video_local(self, medio: Medio, carpeta: Path, limite: int,
                                   referer: str | None) -> tuple[Path, str] | None:
-        """Baja un video (o GIF) por link directo, por partes (.m3u8) o con yt-dlp."""
-        if medio.ytdlp:
-            if not yt_dlp:
+        """Baja un video (o GIF): link directo, video por partes (.m3u8) y, si nada de eso funciona, yt-dlp."""
+        if not medio.ytdlp:
+            for url in self.elegir_variantes(medio, limite):
+                if ".m3u8" in url.lower() or (medio.hls and url == medio.url):
+                    res = await self.bajar_hls(url, carpeta, limite, referer)
+                    if not res:
+                        res = await self.hls_con_ffmpeg(url, carpeta)
+                else:
+                    res = await self.descargar([url], carpeta / "entrada", MAX_DESCARGA, referer)
+                if res and (res[1].startswith("video/") or res[1] == "image/gif"):
+                    return res
+        pagina = medio.url if medio.ytdlp else medio.pagina
+        if not pagina or not yt_dlp:
+            return None
+        if not medio.ytdlp:
+            log.info("El link directo no funcionó; probando con yt-dlp desde %s", pagina[:80])
+        alto = 1080
+        if medio.duracion:  # no bajar más calidad de la que cabe en Discord
+            kbps = limite * 8 / 1000 / medio.duracion
+            alto = 1080 if kbps > 4500 else 720 if kbps > 1800 else 480 if kbps > 700 else 360
+        try:
+            ruta = await asyncio.wait_for(asyncio.to_thread(_ytdlp_bajar, pagina, carpeta, alto), 900)
+        except Exception as e:
+            log.info("yt-dlp no pudo bajar %s: %s", pagina[:80], str(e)[:200])
+            return None
+        if not ruta:
+            return None
+        with open(ruta, "rb") as f:
+            return ruta, tipo_por_bytes(f.read(16)) or "video/mp4"
+
+    async def bajar_hls(self, url: str, carpeta: Path, limite: int,
+                        referer: str | None) -> tuple[Path, str] | None:
+        """Videos "por partes" (.m3u8, como los de Bluesky): el bot baja las partes y ffmpeg las une."""
+        if not FFMPEG:
+            return None
+        res = await self.get_texto(url, UA_NAVEGADOR)
+        if not res or "#EXTM3U" not in res[0]:
+            return None
+        lista, base = res
+        audio = None
+        if "#EXT-X-STREAM-INF" in lista:  # lista de calidades: se elige la mejor que quepa
+            lineas = [x.strip() for x in lista.splitlines()]
+            audios, variantes = {}, []
+            for i, linea in enumerate(lineas):
+                if linea.startswith("#EXT-X-MEDIA:"):
+                    at = atributos_m3u8(linea)
+                    if at.get("TYPE") == "AUDIO" and at.get("URI"):
+                        grupo = audios.setdefault(at.get("GROUP-ID"), [])
+                        grupo.insert(0 if at.get("DEFAULT") == "YES" else len(grupo), urljoin(base, at["URI"]))
+                elif linea.startswith("#EXT-X-STREAM-INF:"):
+                    at = atributos_m3u8(linea)
+                    sig = next((x for x in lineas[i + 1:] if x and not x.startswith("#")), None)
+                    if sig:
+                        variantes.append((int(at.get("BANDWIDTH") or 0), urljoin(base, sig), at.get("AUDIO")))
+            elegida = None
+            for bw, var_url, grupo in sorted(variantes, reverse=True):
+                r = await self.get_texto(var_url, UA_NAVEGADOR)
+                if not r:
+                    continue
+                if elegida is None:
+                    elegida = (r, grupo)  # la mejor, por si ninguna cabe (se comprime después)
+                dur = sum(float(x) for x in re.findall(r"#EXTINF:\s*([\d.]+)", r[0]))
+                if bw and dur and bw * dur / 8 * 1.05 <= limite:
+                    elegida = (r, grupo)
+                    break
+            if not elegida:
                 return None
-            try:
-                ruta = await asyncio.wait_for(asyncio.to_thread(_ytdlp_bajar, medio.url, carpeta), 900)
-            except Exception as e:
-                log.info("yt-dlp no pudo bajar %s: %s", medio.url[:80], str(e)[:150])
-                return None
-            if not ruta:
-                return None
-            with open(ruta, "rb") as f:
-                return ruta, tipo_por_bytes(f.read(16)) or "video/mp4"
-        if medio.hls or ".m3u8" in medio.url:
-            if not FFMPEG:
-                return None
-            ruta = carpeta / "partes.mp4"
-            codigo, _ = await ejecutar_ffmpeg("-y", "-loglevel", "error", "-i", medio.url, "-t", MAX_SEGUNDOS_VIDEO,
-                                              "-c", "copy", "-bsf:a", "aac_adtstoasc", ruta, timeout=600)
-            return (ruta, "video/mp4") if codigo == 0 and ruta.exists() and ruta.stat().st_size > 0 else None
-        return await self.descargar(self.elegir_variantes(medio, limite), carpeta / "entrada", MAX_DESCARGA, referer)
+            (lista, base), grupo = elegida
+            if grupo and audios.get(grupo):
+                audio = audios[grupo][0]
+        video = await self.bajar_partes(lista, base, carpeta / "video.part", referer)
+        if not video:
+            return None
+        pista_audio = None
+        if audio:
+            r = await self.get_texto(audio, UA_NAVEGADOR)
+            pista_audio = await self.bajar_partes(r[0], r[1], carpeta / "audio.part", referer) if r else None
+        salida = carpeta / "hls.mp4"
+        args = ["-y", "-loglevel", "error", "-i", video]
+        if pista_audio:
+            args += ["-i", pista_audio, "-map", "0:v:0", "-map", "1:a:0"]
+        codigo, _ = await ejecutar_ffmpeg(*args, "-c", "copy", "-movflags", "+faststart", salida)
+        if codigo == 0 and salida.exists() and salida.stat().st_size > 0:
+            return salida, "video/mp4"
+        return video, "video/mp2t"  # no se pudo unir sin convertir: se convierte después
+
+    async def bajar_partes(self, lista: str, base: str, destino: Path, referer: str | None) -> Path | None:
+        if re.search(r"#EXT-X-KEY:(?!.*METHOD=NONE)", lista) or "#EXT-X-BYTERANGE" in lista:
+            return None  # cifrado o por rangos: que lo intente ffmpeg o yt-dlp
+        partes, duracion = [], 0.0
+        for linea in (x.strip() for x in lista.splitlines()):
+            if linea.startswith("#EXT-X-MAP:"):
+                uri = atributos_m3u8(linea).get("URI")
+                if uri:
+                    partes.insert(0, urljoin(base, uri))
+            elif linea.startswith("#EXTINF:"):
+                m = re.match(r"#EXTINF:\s*([\d.]+)", linea)
+                duracion += float(m.group(1)) if m else 0
+            elif linea and not linea.startswith("#"):
+                partes.append(urljoin(base, linea))
+        if not partes or duracion > MAX_SEGUNDOS_VIDEO:
+            return None
+        cabeceras = {"User-Agent": UA_NAVEGADOR, **({"Referer": referer} if referer else {})}
+        espera = aiohttp.ClientTimeout(total=120)
+
+        async def bajar(u: str) -> bytes | None:
+            for _ in range(3):
+                try:
+                    async with self.http_session.get(u, headers=cabeceras, timeout=espera) as r:
+                        if r.status == 200:
+                            return await r.read()
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    pass
+            return None
+
+        total = 0
+        with open(destino, "wb") as f:
+            for i in range(0, len(partes), 6):
+                trozos = await asyncio.gather(*(bajar(u) for u in partes[i:i + 6]))
+                if any(t is None for t in trozos):
+                    return None
+                for t in trozos:
+                    f.write(t)
+                    total += len(t)
+                if total > MAX_DESCARGA:
+                    return None
+        return destino if total else None
+
+    async def hls_con_ffmpeg(self, url: str, carpeta: Path) -> tuple[Path, str] | None:
+        """Plan B para videos por partes: que ffmpeg los baje directamente."""
+        if not FFMPEG:
+            return None
+        ruta = carpeta / "partes.mp4"
+        codigo, _ = await ejecutar_ffmpeg("-y", "-loglevel", "error", "-i", url, "-t", MAX_SEGUNDOS_VIDEO,
+                                          "-c", "copy", ruta, timeout=600)
+        return (ruta, "video/mp4") if codigo == 0 and ruta.exists() and ruta.stat().st_size > 0 else None
 
     async def video_final(self, ruta: Path, tipo: str, limite: int, duracion: float | None,
                           carpeta: Path, n: int) -> tuple[bytes, str] | None:
@@ -1096,8 +1326,18 @@ class SoloArte(discord.Client):
         if r.endswith(".m3u8"):
             return [Medio(url, "video", hls=True)], fuente_directa
 
+        dedicado = False
+        if yt_dlp:  # YouTube (también Shorts), Vimeo, Twitch, Reddit, Tumblr, Facebook... → yt-dlp primero
+            try:
+                dedicado = await asyncio.to_thread(_ytdlp_dedicado, url)
+            except Exception:
+                dedicado = False
+            if dedicado:
+                medios, fuente = await self.de_ytdlp(url)
+                if medios:
+                    return medios, fuente
         if VISTA_PREVIA_GENERICA:
-            return await self.de_pagina(url)
+            return await self.de_pagina(url, usar_ytdlp=not dedicado)
         return [], None
 
     async def de_ytdlp(self, url: str) -> tuple[list[Medio], Fuente | None]:
@@ -1112,7 +1352,9 @@ class SoloArte(discord.Client):
         if not info:
             return [], None
         formatos = info.get("formats") or [info]
-        es_video = any((f.get("vcodec") or "none") != "none" for f in formatos) or bool(info.get("duration"))
+        imagen = ("jpg", "jpeg", "png", "webp", "gif", "avif")
+        es_video = (any((f.get("vcodec") or "none") != "none" and f.get("ext") not in imagen for f in formatos)
+                    or bool(info.get("duration")))
         if not es_video:
             return [], None
         duracion = info.get("duration")
@@ -1123,50 +1365,132 @@ class SoloArte(discord.Client):
         uid = str(info.get("uploader_id") or "").lstrip("@")
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,30}", uid) or uid.isdigit() or re.fullmatch(r"UC[\w-]{22}", uid):
             uid = None
-        fuente = Fuente(pagina, nombre_sitio(host_de(pagina), info.get("extractor_key")),
+        enlace = url if "/shorts/" in url else pagina  # un Short se abre como Short
+        fuente = Fuente(enlace, nombre_sitio(host_de(pagina), info.get("extractor_key")),
                         nombre=info.get("uploader") or info.get("channel") or info.get("creator"), usuario=uid)
         return [Medio(pagina, "video", duracion, ytdlp=True)], fuente
 
     async def de_bluesky(self, url: str) -> tuple[list[Medio], Fuente | None]:
-        """Bluesky: imágenes en tamaño completo, videos y GIFs, con el autor."""
+        """Bluesky: imágenes en tamaño completo, videos y GIFs, con el autor. Funciona también con
+        cuentas que se ocultan a quien no inició sesión (se lee el post directo de su servidor)."""
         m = re.search(r"/profile/([^/]+)/post/([A-Za-z0-9]+)", urlparse(url).path)
         if not m:
-            return await self.de_pagina(url)
+            return [], None  # un perfil u otra página: no hay arte que sacar
         actor, rkey = m.groups()
         api = "https://public.api.bsky.app/xrpc"
         did = actor
         if not actor.startswith("did:"):
             r = await self.get_json(f"{api}/com.atproto.identity.resolveHandle?handle={quote(actor)}")
-            did = (r or {}).get("did") or actor
+            did = (r or {}).get("did")
+            if not did:
+                r = await self.get_json(f"https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle={quote(actor)}")
+                did = (r or {}).get("did")
+        if not did:
+            return await self.de_ytdlp(url)
+
+        def video_url(cid: str) -> str:
+            return f"https://video.bsky.app/watch/{quote(did, safe='')}/{cid}/playlist.m3u8"
+
+        def imagen(fullsize: str) -> Medio:
+            """La imagen original tal como la subió el artista (el CDN de Bluesky la recomprime mucho)."""
+            m = re.search(r"/img/[^/]+/plain/(did:[^/]+)/([a-z0-9]+)", fullsize)
+            if not m:
+                return Medio(fullsize, "imagen")
+            d, cid = m.groups()
+            return Medio(f"https://bsky.social/xrpc/com.atproto.sync.getBlob?did={quote(d)}&cid={cid}", "imagen",
+                         variantes=[(0, f"https://cdn.bsky.app/img/feed_fullsize/plain/{d}/{cid}@jpeg")])
+
+        def externo(embed: dict) -> list[Medio]:  # GIFs puestos como link (p. ej. de Tenor)
+            uri = ((embed.get("external") or {}).get("uri") or "")
+            ruta = urlparse(uri).path.lower()
+            if ruta.endswith(".gif") or ruta.endswith(".gifv"):
+                return [Medio(uri, "gif")]
+            if ruta.endswith(EXT_VIDEO):
+                return [Medio(uri, "video")]
+            return []
+
+        def leer_vista(embed: dict) -> list[Medio]:
+            if isinstance(embed.get("media"), dict):  # post que cita otro post y además tiene imágenes/video
+                embed = embed["media"]
+            medios = []
+            # "images" (hasta 4 fotos), "items" (galería de hasta 10, con fotos y videos) o un solo video
+            for it in [*(embed.get("images") or []), *(embed.get("items") or []), embed]:
+                if not isinstance(it, dict):
+                    continue
+                if it.get("playlist"):
+                    medios.append(Medio(it["playlist"], "gif" if it.get("presentation") == "gif" else "video", hls=True))
+                elif it.get("fullsize") and it is not embed:
+                    medios.append(imagen(it["fullsize"]))
+            return medios or externo(embed)
+
+        # 1) La API pública de Bluesky
         at_uri = quote(f"at://{did}/app.bsky.feed.post/{rkey}", safe="")
         data = await self.get_json(f"{api}/app.bsky.feed.getPosts?uris={at_uri}")
         posts = (data or {}).get("posts") or []
-        if not posts:
-            return await self.de_pagina(url)
-        post = posts[0]
-        autor = post.get("author") or {}
-        fuente = Fuente(f"https://bsky.app/profile/{autor.get('handle') or actor}/post/{rkey}", "Bluesky",
-                        nombre=autor.get("displayName") or None, usuario=autor.get("handle"), avatar=autor.get("avatar"))
+        if posts:
+            post = posts[0]
+            autor = post.get("author") or {}
+            fuente = Fuente(f"https://bsky.app/profile/{autor.get('handle') or actor}/post/{rkey}", "Bluesky",
+                            nombre=autor.get("displayName") or None, usuario=autor.get("handle"), avatar=autor.get("avatar"))
+            medios = leer_vista(post.get("embed") or {})
+            citado = (post.get("embed") or {}).get("record") or {}
+            citado = citado.get("record", citado) if isinstance(citado, dict) else {}
+            if not medios and isinstance(citado, dict) and citado.get("embeds"):  # cita un post que tiene el arte
+                medios = leer_vista(citado["embeds"][0] or {})
+                a = citado.get("author") or {}
+                if medios and a.get("handle"):
+                    rk = str(citado.get("uri", "")).rsplit("/", 1)[-1]
+                    fuente = Fuente(f"https://bsky.app/profile/{a['handle']}/post/{rk}", "Bluesky",
+                                    nombre=a.get("displayName") or None, usuario=a.get("handle"), avatar=a.get("avatar"))
+            if medios:
+                return medios, fuente
 
-        def leer(embed: dict) -> list[Medio]:
-            if isinstance(embed.get("media"), dict):  # post que cita otro post y además tiene imágenes/video
+        # 2) Directo del servidor de la cuenta (sirve aunque la API no muestre el post)
+        if did.startswith("did:plc:"):
+            doc = await self.get_json(f"https://plc.directory/{did}")
+        else:
+            doc = await self.get_json(f"https://{did.removeprefix('did:web:')}/.well-known/did.json")
+        pds = next((sv.get("serviceEndpoint") for sv in (doc or {}).get("service") or []
+                    if str(sv.get("id", "")).endswith("#atproto_pds")), None)
+        handle = next((a[5:] for a in (doc or {}).get("alsoKnownAs") or [] if a.startswith("at://")), None)
+        if pds:
+            base = f"{pds.rstrip('/')}/xrpc/com.atproto.repo.getRecord?repo={quote(did)}"
+            rec = await self.get_json(f"{base}&collection=app.bsky.feed.post&rkey={rkey}")
+            perfil = ((await self.get_json(f"{base}&collection=app.bsky.actor.profile&rkey=self")) or {}).get("value") or {}
+
+            def blob(b) -> str | None:
+                return ((b or {}).get("ref") or {}).get("$link") if isinstance(b, dict) else None
+
+            def original(cid: str) -> str:
+                return f"{pds.rstrip('/')}/xrpc/com.atproto.sync.getBlob?did={quote(did)}&cid={cid}"
+
+            embed = ((rec or {}).get("value") or {}).get("embed") or {}
+            if isinstance(embed.get("media"), dict):
                 embed = embed["media"]
-            medios = [Medio(i["fullsize"], "imagen") for i in (embed.get("images") or []) if i.get("fullsize")]
-            if embed.get("playlist"):
-                tipo = "gif" if embed.get("presentation") == "gif" else "video"
-                medios.append(Medio(embed["playlist"], tipo, hls=True))
-            return medios
+            medios = []
+            for it in [*(embed.get("images") or []), *(embed.get("items") or []), embed]:
+                if not isinstance(it, dict):
+                    continue
+                cid = blob(it.get("image"))
+                if cid and it is not embed:
+                    medios.append(Medio(original(cid), "imagen",
+                                        variantes=[(0, f"https://cdn.bsky.app/img/feed_fullsize/plain/{did}/{cid}@jpeg")]))
+                cid = blob(it.get("video"))
+                if cid:
+                    medios.append(Medio(video_url(cid), "gif" if it.get("presentation") == "gif" else "video",
+                                        hls=True, variantes=[(0, original(cid))]))
+            medios = medios or externo(embed)
+            if medios:
+                av = blob(perfil.get("avatar"))
+                fuente = Fuente(f"https://bsky.app/profile/{handle or actor}/post/{rkey}", "Bluesky",
+                                nombre=perfil.get("displayName") or None, usuario=handle or None,
+                                avatar=f"https://cdn.bsky.app/img/avatar/plain/{did}/{av}@jpeg" if av else None)
+                return medios, fuente
 
-        medios = leer(post.get("embed") or {})
-        citado = ((post.get("embed") or {}).get("record") or {})
-        citado = citado.get("record", citado) if isinstance(citado, dict) else {}
-        if not medios and isinstance(citado, dict) and citado.get("embeds"):  # cita un post que tiene el arte
-            medios = leer(citado["embeds"][0] or {})
-            a = citado.get("author") or {}
-            if medios and a.get("handle"):
-                rk = str(citado.get("uri", "")).rsplit("/", 1)[-1]
-                fuente = Fuente(f"https://bsky.app/profile/{a['handle']}/post/{rk}", "Bluesky",
-                                nombre=a.get("displayName") or None, usuario=a.get("handle"), avatar=a.get("avatar"))
+        # 3) Último recurso para videos
+        medios, fuente = await self.de_ytdlp(url)
+        if fuente:
+            fuente.sitio = "Bluesky"
         return medios, fuente
 
     async def de_twitter(self, tweet_id: str, usuario: str) -> tuple[list[Medio], Fuente]:
@@ -1336,6 +1660,7 @@ class SoloArte(discord.Client):
         if videos:
             return [Medio(videos[0], "video")], fuente
         imgs = urls_meta(tags, final, "og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src")
+        imgs = [i for i in imgs if not parece_avatar(i)]  # la foto de perfil no es el arte
         if (es_pagina_de_video or not imgs) and usar_ytdlp:
             medios, otra = await self.de_ytdlp(url)
             if medios:

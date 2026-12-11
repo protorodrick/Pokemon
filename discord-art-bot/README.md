@@ -5,13 +5,14 @@ Convierte los canales de arte (ya vienen puestos **#arte** y **#arte-nsfw**) en 
 | Lo que alguien envía al canal | Qué pasa |
 |---|---|
 | Imágenes subidas desde la PC o la galería del celular | ✅ Se quedan tal cual |
-| Link de **X/Twitter**, **Instagram**, **TikTok**, **Bluesky**, **pixiv**, **YouTube**, **Reddit** o cualquier página con botón "Compartir" | 🔄 Se borra el link y aparecen **solo las imágenes, GIFs y videos** del post, con el nombre y la foto de quien lo compartió. Debajo sale un recuadro con la **foto y el nombre del autor original (OP)** y su cuenta, sin link ni texto del post: al hacer clic en el nombre, Discord pregunta si quieres abrir la publicación original |
+| Link de **X/Twitter**, **Instagram**, **TikTok**, **Bluesky**, **pixiv**, **YouTube** (también **Shorts**), **Vimeo**, **Twitch**, **Reddit**, **Tumblr** o cualquier página con botón "Compartir" | 🔄 Se borra el link y aparecen **solo las imágenes, GIFs y videos** del post, con el nombre y la foto de quien lo compartió. Debajo sale un recuadro con la **foto y el nombre del autor original (OP)** y su cuenta, sin link ni texto del post: al hacer clic en el nombre, Discord pregunta si quieres abrir la publicación original |
 | Link dentro de `\|\|spoiler\|\|` | 🔄 Igual, pero las imágenes/videos salen ocultos como spoiler |
 | Imagen + texto | 🔄 Se queda la imagen, se quita el texto |
 | Texto, stickers, encuestas, y GIFs o videos **subidos como archivo** | ❌ Se borra, y el bot avisa a la persona con una mención en el canal (que se borra sola a los 8 segundos) y por mensaje privado. Los GIFs y videos solo se aceptan **por link** |
 | GIFs de reacción (botón GIF de Discord, Tenor, Giphy) | ❌ Se borran |
 | Reacciones a las imágenes | ✅ Funcionan normal |
 | Mensajes que ya estaban en el canal, o enviados mientras el bot estaba apagado | 🧹 Al encender el bot (y luego cada 3 minutos) se revisan y se les aplican las mismas reglas. Los mensajes **fijados** nunca se tocan: fija lo que quieras conservar (reglas, anuncios) |
+| Publicaciones que el bot hizo antes con una versión vieja y quedaron mal (p. ej. salió la foto de perfil en vez del video, o un GIF quedó como video) | 🔧 Se corrigen solas **en su mismo lugar** (sin moverse ni perder reacciones), una sola vez después de actualizar |
 
 Cada cosa se sube **en su formato real**, para que al guardarla en cualquier dispositivo (PC, Android, iPhone) quede en su categoría:
 - **Imágenes** → `.jpg` / `.png` (las `.webp` / `.avif` se pasan a `.png`; si pesan demasiado, a `.jpg`).
@@ -96,7 +97,7 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 
 **¿Y si quiero permitir GIFs subidos como archivo?** Pon `PERMITIR_GIFS=si` en `.env`.
 
-**¿Funciona con otras páginas además de X e Instagram?** Sí. **Bluesky** (imágenes en tamaño completo, videos y GIFs), **pixiv** (imagen completa), y los videos de **YouTube, Reddit, Tumblr, Vimeo** y cientos de páginas más (con yt-dlp, videos de hasta 15 minutos que quepan en Discord). Para cualquier otra página usa la imagen o el video de su vista previa (lo mismo que mostraría Discord). Si no quieres eso, pon `VISTA_PREVIA_OTRAS_PAGINAS=no`. Links de Tenor/Giphy (GIFs de reacción) siempre se borran.
+**¿Funciona con otras páginas además de X e Instagram?** Sí. **Bluesky** (imágenes originales, galerías de hasta 10 fotos, videos y GIFs, también de cuentas que se ocultan a quien no inició sesión), **pixiv** (imagen completa), y los videos de **YouTube (y Shorts), Vimeo, Twitch, Reddit, Tumblr, Facebook, Streamable** y cientos de páginas más (con yt-dlp). Para cualquier otra página usa la imagen o el video de su vista previa (lo mismo que mostraría Discord). Si no quieres eso, pon `VISTA_PREVIA_OTRAS_PAGINAS=no`. Links de Tenor/Giphy (GIFs de reacción) siempre se borran.
 
 **¿Puedo quitar el recuadro del autor original?** Sí: `MOSTRAR_AUTOR_ORIGINAL=no` en `.env`.
 
@@ -105,7 +106,9 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 **Limitaciones conocidas**
 - **Instagram** bloquea mucho a los bots: el bot usa servicios públicos (kkinstagram, instagramez, ddinstagram…) y solo toma la **primera** imagen o video de un carrusel. A veces no consigue el nombre del autor y solo muestra "@cuenta · Instagram" o "Instagram". Si un día esos servicios dejan de funcionar, el link simplemente se borra.
 - **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter (y yt-dlp si ambos fallan); **TikTok** usa tikwm.com (videos sin marca de agua y carruseles de fotos) y yt-dlp de respaldo. Si un tweet cita a otro que tiene el arte, se usa el arte y el autor del tweet citado.
-- Las páginas cambian seguido y a veces bloquean descargas (YouTube en especial). yt-dlp se actualiza solo cada vez que abres `iniciar.bat`. Si de un link no se puede sacar nada, se borra y se avisa a la persona.
+- Las páginas cambian seguido y a veces bloquean descargas (YouTube en especial). yt-dlp (y Deno, que YouTube necesita) se actualizan solos cada vez que abres `iniciar.bat`. Si de un link no se puede sacar nada, se borra y se avisa a la persona. Los videos de YouTube con restricción de edad piden iniciar sesión y no se pueden bajar.
+- **Videos largos**: con el límite normal de Discord (10 MB) caben unos **5 minutos** de video (comprimido). Con más mejoras (boosts) del servidor caben videos más largos. Si no cabe, se avisa a la persona.
+- Al encender, la ventana muestra la **versión** del bot y te avisa si hay una más nueva para que abras `actualizar.bat`.
 - El límite de tamaño es el del servidor (10 MB sin mejoras, 50 MB con nivel 2, 100 MB con nivel 3). Los videos más pesados se comprimen; si son tan largos que no caben ni comprimidos, se omiten.
 - Convertir GIFs y comprimir videos usa la PC donde corre el bot, y puede tardar unos segundos.
 - A lo que ya se convirtió con versiones anteriores del bot no se le puede agregar el autor original, porque el link ya no existe. Tampoco se pueden recuperar los links de solo video que se borraron antes.
