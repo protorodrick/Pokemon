@@ -100,7 +100,8 @@ else
       case "$salida" in ocid1.instance*) ID="$salida"; break ;; esac
       case "$(cat "$ERR")" in
         *[Cc]apacity*) echo "   (zona $ZONA: Oracle no tiene servidores gratis libres ahora)" ;;
-        *[Ll]imit*|*[Qq]uota*) fallar_oci "Tu cuenta ya usa todo lo gratis de Ampere (¿ya tienes otro servidor?). Borralo o avisame." ;;
+        *[Ll]imit*|*[Qq]uota*) fallar_oci "Oracle dice que tu cuenta no tiene cupo para este servidor. Si acabas de crear la cuenta,
+      espera unos 30 minutos (Oracle termina de activarla) y vuelve a pegar el comando. Si no, mandame una captura." ;;
         *) fallar_oci "Oracle no acepto crear el servidor (mensaje de arriba). Mandame una captura." ;;
       esac
     done
