@@ -11,6 +11,7 @@ En los canales configurados:
 """
 
 import asyncio
+import base64
 import io
 import logging
 import os
@@ -33,7 +34,7 @@ def _si(valor: str | None, defecto: bool) -> bool:
 
 
 # ---------------------------------------------------------------- Configuración
-TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
+TOKEN = os.getenv("DISCORD_TOKEN", "").strip().strip("\"'").strip()
 CANALES_ARTE = {int(x) for x in re.findall(r"\d{15,}", os.getenv("CANALES_ARTE", ""))}
 PERMITIR_GIFS = _si(os.getenv("PERMITIR_GIFS"), False)
 VISTA_PREVIA_GENERICA = _si(os.getenv("VISTA_PREVIA_OTRAS_PAGINAS"), True)
@@ -68,6 +69,28 @@ ESPEJOS_INSTAGRAM = ("kkinstagram.com", "instagramez.com", "uuinstagram.com", "d
 EXT_IMAGEN = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".bmp")
 
 log = logging.getLogger("solo-arte")
+
+
+# Permisos que necesita el bot (para el link de invitación)
+PERMISOS_BOT = 536996864  # Ver canal, Enviar, Gestionar mensajes, Insertar enlaces, Adjuntar, Historial, Webhooks
+
+
+def id_de_aplicacion(token: str) -> str | None:
+    """La primera parte del token es el ID del bot en base64. Si no lo es, el token está mal copiado."""
+    try:
+        parte = token.split(".")[0]
+        texto = base64.b64decode(parte + "=" * (-len(parte) % 4), validate=True).decode("ascii")
+        return texto if texto.isdigit() else None
+    except Exception:
+        return None
+
+
+def link_portal(app_id: str | None) -> str:
+    return f"https://discord.com/developers/applications/{app_id}/bot" if app_id else "https://discord.com/developers/applications"
+
+
+def link_invitacion(app_id: str) -> str:
+    return f"https://discord.com/oauth2/authorize?client_id={app_id}&permissions={PERMISOS_BOT}&scope=bot"
 
 
 # ---------------------------------------------------------------- Utilidades
@@ -156,7 +179,12 @@ class SoloArte(discord.Client):
         for cid in CANALES_ARTE:
             canal = self.get_channel(cid)
             if canal is None:
-                log.warning("No encuentro el canal %s (¿el bot está en ese servidor y puede verlo?)", cid)
+                print(
+                    f"\n*** No encuentro el canal {cid}. Probablemente el bot todavía no está en tu servidor.\n"
+                    f"*** Abre este link, elige tu servidor y pulsa 'Autorizar':\n\n"
+                    f"    {link_invitacion(str(self.user.id))}\n\n"
+                    f"*** Luego cierra esta ventana y vuelve a abrir iniciar.bat\n"
+                )
                 continue
             p = canal.permissions_for(canal.guild.me)
             faltan = [
@@ -429,15 +457,26 @@ class SoloArte(discord.Client):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)s  %(message)s")
+    rehacer = "*** Borra el archivo .env, vuelve a abrir iniciar.bat y pega el token con el botón 'Copy' + Ctrl+V.\n"
     if not TOKEN or TOKEN == "pega_aqui_el_token":
-        print("\n*** Falta el token del bot. Abre el archivo .env y pega tu token en DISCORD_TOKEN ***\n")
+        print("\n*** Falta el token del bot.\n" + rehacer)
+        return
+    app_id = id_de_aplicacion(TOKEN)
+    if app_id is None:
+        print("\n*** El token parece mal copiado (no se debe escribir a mano: hay mayúsculas/minúsculas y\n"
+              "*** letras que se parecen a números). Genera uno nuevo con 'Reset Token' en:\n"
+              f"    {link_portal(None)}\n" + rehacer)
         return
     try:
         SoloArte().run(TOKEN, log_handler=None)
     except discord.LoginFailure:
-        print("\n*** El token no es válido. Vuelve a copiarlo desde el Developer Portal (Bot → Reset Token). ***\n")
+        print("\n*** Discord dice que el token no es válido. Genera uno nuevo con 'Reset Token' aquí:\n"
+              f"    {link_portal(app_id)}\n" + rehacer)
     except discord.PrivilegedIntentsRequired:
-        print("\n*** Activa 'MESSAGE CONTENT INTENT' en el Developer Portal (pestaña Bot) y vuelve a iniciar. ***\n")
+        print("\n*** Falta activar 'MESSAGE CONTENT INTENT'. Abre este link, baja hasta\n"
+              "*** 'Privileged Gateway Intents', activa 'Message Content Intent' y pulsa 'Save Changes':\n\n"
+              f"    {link_portal(app_id)}\n\n"
+              "*** Luego cierra esta ventana y vuelve a abrir iniciar.bat\n")
 
 
 if __name__ == "__main__":

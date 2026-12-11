@@ -35,11 +35,10 @@ Convierte un canal en una **galería de solo imágenes**:
 ### En Windows (lo más fácil)
 1. Instala **Python** desde https://www.python.org/downloads/ (en el instalador marca ✅ **Add Python to PATH**).
 2. Descarga esta carpeta `discord-art-bot` (en GitHub: botón verde **Code → Download ZIP**, y descomprime).
-3. Haz doble clic en **`iniciar.bat`**. La primera vez se abrirá el Bloc de notas con el archivo `.env`:
-   - Pega el token en `DISCORD_TOKEN=`
-   - Pega el ID del canal en `CANALES_ARTE=`
-   - Guarda y cierra.
-4. Vuelve a hacer doble clic en **`iniciar.bat`**. Cuando veas `Vigilando #tu-canal — todo listo.` ya funciona.
+3. Haz doble clic en **`iniciar.bat`**. La primera vez te pedirá el **token**: pégalo con clic derecho (o Ctrl+V) y presiona Enter.
+   El ID del canal de arte ya viene puesto (`CANALES_ARTE` en `.env.example`); si cambia, edítalo en el archivo `.env`.
+4. Si falta algo (invitar al bot, activar MESSAGE CONTENT INTENT, token mal copiado), la ventana te dirá exactamente qué hacer y con qué link.
+   Cuando veas `Vigilando #tu-canal — todo listo.` ya funciona.
 
 ### En Mac / Linux
 Igual, pero ejecuta `./iniciar.sh` en la terminal.
