@@ -91,6 +91,7 @@ DOMINIOS_INSTAGRAM = (
 )
 # Servicios que muestran el contenido de un post de Instagram (se prueban en orden).
 ESPEJOS_INSTAGRAM = ("kkinstagram.com", "instagramez.com", "uuinstagram.com", "ddinstagram.com")
+DOMINIOS_TIKTOK = ("tiktok.com",)  # incluye vm.tiktok.com y vt.tiktok.com
 DOMINIOS_DISCORD_CDN = ("discordapp.com", "discordapp.net", "discord.com")
 
 EXT_IMAGEN = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".bmp")
@@ -157,6 +158,7 @@ class Publicacion:
 
 # ---------------------------------------------------------------- Utilidades
 RE_URL = re.compile(r"https?://[^\s<>|]+", re.IGNORECASE)
+RE_COMANDO_TEXTO = re.compile(r"^\s*[/!]\s*solo-?arte\s+(activar|desactivar|estado)\s*$", re.IGNORECASE)
 RE_META = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
 RE_ATRIB = re.compile(r'([a-zA-Z:_-]+)\s*=\s*("([^"]*)"|\'([^\']*)\')')
 
@@ -431,6 +433,49 @@ class SoloArte(discord.Client):
         ) if not ok]
 
     # ------------------------------------------------------------ Comando /solo-arte
+    def activar_canal(self, canal: discord.TextChannel, limpiar: bool, quien: str) -> tuple[str, bool]:
+        """Marca el canal como de solo arte. Devuelve (texto de respuesta, si hay que limpiar ahora)."""
+        cid = str(canal.id)
+        if cid not in self.estado["canales"]:
+            self.estado["canales"].append(cid)
+        if cid in self.estado["desactivados"]:
+            self.estado["desactivados"].remove(cid)
+        if limpiar:
+            self.estado["revisado"].pop(cid, None)  # revisar todo el historial
+        else:  # empezar desde ahora
+            self.estado["revisado"][cid] = str(discord.utils.time_snowflake(discord.utils.utcnow()))
+        guardar_estado(self.estado)
+        log.info("Canal #%s (%s) activado por %s", canal.name, canal.guild.name, quien)
+        faltan = self.permisos_faltantes(canal)
+        texto = f"✅ **#{canal.name}** ahora es un canal de solo arte."
+        if faltan:
+            texto += f"\n⚠️ Pero al bot le faltan estos permisos en este canal: **{', '.join(faltan)}**."
+        elif limpiar:
+            texto += "\n🧹 Estoy aplicando las reglas a los mensajes anteriores (los fijados no se tocan)."
+        return texto, limpiar and not faltan
+
+    def desactivar_canal(self, canal, quien: str) -> str:
+        cid = str(canal.id)
+        if cid in self.estado["canales"]:
+            self.estado["canales"].remove(cid)
+        if int(cid) in CANALES_ENV and cid not in self.estado["desactivados"]:
+            self.estado["desactivados"].append(cid)
+        guardar_estado(self.estado)
+        log.info("Canal #%s desactivado por %s", canal.name, quien)
+        return f"Listo: **#{canal.name}** ya no es de solo arte."
+
+    def texto_estado(self, guild: discord.Guild) -> str:
+        canales = [c for c in (self.get_channel(i) for i in self.canales_arte())
+                   if c is not None and c.guild == guild]
+        if not canales:
+            return "Ningún canal de este servidor es de solo arte. Usa `/solo-arte activar` dentro del canal."
+        lineas = []
+        for c in canales:
+            faltan = self.permisos_faltantes(c)
+            lineas.append(f"• {c.mention}: " + (f"⚠️ faltan permisos: {', '.join(faltan)}" if faltan else "✅ funcionando"))
+        return "Canales de solo arte:\n" + "\n".join(lineas)
+
+    # ------------------------------------------------------------ Comando /solo-arte
     def registrar_comandos(self):
         grupo = app_commands.Group(
             name="solo-arte", description="Configurar los canales de solo arte",
@@ -445,54 +490,49 @@ class SoloArte(discord.Client):
             if not isinstance(canal, discord.TextChannel):
                 await interaction.response.send_message("Esto solo funciona en canales de texto.", ephemeral=True)
                 return
-            cid = str(canal.id)
-            if cid not in self.estado["canales"]:
-                self.estado["canales"].append(cid)
-            if cid in self.estado["desactivados"]:
-                self.estado["desactivados"].remove(cid)
-            if limpiar_mensajes_anteriores:
-                self.estado["revisado"].pop(cid, None)  # revisar todo el historial
-            else:  # empezar desde ahora
-                self.estado["revisado"][cid] = str(discord.utils.time_snowflake(discord.utils.utcnow()))
-            guardar_estado(self.estado)
-            faltan = self.permisos_faltantes(canal)
-            texto = f"✅ **#{canal.name}** ahora es un canal de solo arte."
-            if faltan:
-                texto += f"\n⚠️ Pero al bot le faltan estos permisos en este canal: **{', '.join(faltan)}**."
-            elif limpiar_mensajes_anteriores:
-                texto += "\n🧹 Estoy aplicando las reglas a los mensajes anteriores (los fijados no se tocan)."
+            texto, limpiar_ya = self.activar_canal(canal, limpiar_mensajes_anteriores, interaction.user.display_name)
             await interaction.response.send_message(texto, ephemeral=True)
-            log.info("Canal #%s (%s) activado con /solo-arte por %s", canal.name, canal.guild.name,
-                     interaction.user.display_name)
-            if limpiar_mensajes_anteriores and not faltan:
+            if limpiar_ya:
                 asyncio.create_task(self.limpiar_canal(canal))
 
         @grupo.command(name="desactivar", description="Este canal deja de ser de solo arte")
         async def desactivar(interaction: discord.Interaction):
-            cid = str(interaction.channel_id)
-            if cid in self.estado["canales"]:
-                self.estado["canales"].remove(cid)
-            if int(cid) in CANALES_ENV and cid not in self.estado["desactivados"]:
-                self.estado["desactivados"].append(cid)
-            guardar_estado(self.estado)
-            await interaction.response.send_message("Listo: este canal ya no es de solo arte.", ephemeral=True)
-            log.info("Canal %s desactivado por %s", interaction.channel, interaction.user.display_name)
+            texto = self.desactivar_canal(interaction.channel, interaction.user.display_name)
+            await interaction.response.send_message(texto, ephemeral=True)
 
         @grupo.command(name="estado", description="Ver qué canales de este servidor son de solo arte")
         async def estado(interaction: discord.Interaction):
-            canales = [c for c in (self.get_channel(i) for i in self.canales_arte())
-                       if c is not None and c.guild == interaction.guild]
-            if not canales:
-                texto = "Ningún canal de este servidor es de solo arte. Usa `/solo-arte activar` dentro del canal."
-            else:
-                lineas = []
-                for c in canales:
-                    faltan = self.permisos_faltantes(c)
-                    lineas.append(f"• {c.mention}: " + (f"⚠️ faltan permisos: {', '.join(faltan)}" if faltan else "✅ funcionando"))
-                texto = "Canales de solo arte:\n" + "\n".join(lineas)
-            await interaction.response.send_message(texto, ephemeral=True)
+            await interaction.response.send_message(self.texto_estado(interaction.guild), ephemeral=True)
 
         self.tree.add_command(grupo)
+
+    async def comando_de_texto(self, message: discord.Message) -> bool:
+        """Por si "/solo-arte activar" se envió como mensaje normal (sin elegir el comando de la lista)."""
+        if message.guild is None or message.author.bot or message.webhook_id:
+            return False
+        m = RE_COMANDO_TEXTO.match(message.content or "")
+        if not m or not isinstance(message.channel, discord.TextChannel) or not isinstance(message.author, discord.Member):
+            return False
+        if not message.channel.permissions_for(message.author).manage_channels:
+            return False  # no es admin: se trata como un mensaje cualquiera
+        accion, canal = m.group(1).lower(), message.channel
+        limpiar_ya = False
+        if accion == "activar":
+            texto, limpiar_ya = self.activar_canal(canal, True, message.author.display_name)
+        elif accion == "desactivar":
+            texto = self.desactivar_canal(canal, message.author.display_name)
+        else:
+            texto = self.texto_estado(message.guild)
+        self.procesados.add(message.id)
+        await self.borrar(message)
+        try:
+            await canal.send(texto + "\n-# (este aviso se borra solo)", delete_after=20,
+                             allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as e:
+            log.warning("No pude responder en #%s: %s", canal.name, e)
+        if limpiar_ya:
+            asyncio.create_task(self.limpiar_canal(canal))
+        return True
 
     async def sincronizar_comandos(self, guild: discord.Guild):
         self.tree.copy_global_to(guild=guild)
@@ -592,6 +632,11 @@ class SoloArte(discord.Client):
 
     # ------------------------------------------------------------ Eventos
     async def on_message(self, message: discord.Message):
+        try:
+            if await self.comando_de_texto(message):
+                return
+        except Exception:
+            log.exception("Error con el comando de texto")
         await self.revisar_seguro(message)
 
     async def on_message_edit(self, antes: discord.Message, despues: discord.Message):
@@ -935,6 +980,9 @@ class SoloArte(discord.Client):
             m = re.search(r"/(?:([^/]+)/)?status(?:es)?/(\d+)", ruta)
             return await self.de_twitter(m.group(2), m.group(1) or "i") if m else ([], None)
 
+        if es_de(host, DOMINIOS_TIKTOK):
+            return await self.de_tiktok(url)
+
         if es_de(host, DOMINIOS_INSTAGRAM):
             if ruta.startswith("/share/"):  # links cortos de "compartir": seguir la redirección
                 res = await self.get_texto(url, UA_NAVEGADOR)
@@ -1004,6 +1052,31 @@ class SoloArte(discord.Client):
                     medios.append(Medio(u, "gif" if tipo == "gif" else "video", ms / 1000 if ms else None))
             return medios, fuente
         return [], fuente
+
+    async def de_tiktok(self, url: str) -> tuple[list[Medio], Fuente]:
+        """TikTok: video sin marca de agua, o las fotos si es un carrusel de imágenes."""
+        fuente = Fuente(url, "TikTok")
+        base = "https://www.tikwm.com"
+        data = await self.get_json(f"{base}/api/?url={quote(url, safe='')}&hd=1")
+        d = (data or {}).get("data") or {}
+        if (data or {}).get("code") == 0 and isinstance(d, dict) and d:
+            autor = d.get("author") or {}
+            usuario, post = autor.get("unique_id"), d.get("id") or d.get("aweme_id")
+            imagenes = [urljoin(base, i) for i in (d.get("images") or []) if isinstance(i, str)]
+            if usuario and post:
+                fuente.url = f"https://www.tiktok.com/@{usuario}/{'photo' if imagenes else 'video'}/{post}"
+            fuente.nombre, fuente.usuario = autor.get("nickname"), usuario
+            fuente.avatar = urljoin(base, autor["avatar"]) if autor.get("avatar") else None
+            if imagenes:
+                return [Medio(i, "imagen") for i in imagenes[:10]], fuente
+            video = d.get("hdplay") or d.get("play")
+            if video:
+                return [Medio(urljoin(base, video), "video", d.get("duration") or None)], fuente
+        medios, otra = await self.de_pagina(url)  # plan B: la vista previa de la página
+        if otra and (otra.nombre or otra.usuario):
+            otra.sitio = "TikTok"
+            fuente = otra
+        return medios, fuente
 
     @staticmethod
     def completar_autor(fuente: Fuente, tags):

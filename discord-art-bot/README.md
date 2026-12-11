@@ -5,7 +5,7 @@ Convierte uno o varios canales (en uno o varios servidores) en **galerías de so
 | Lo que alguien envía al canal | Qué pasa |
 |---|---|
 | Imágenes subidas desde la PC o la galería del celular | ✅ Se quedan tal cual |
-| Link de **X/Twitter**, **Instagram** o cualquier página (botón "Compartir") | 🔄 Se borra el link y aparecen **solo las imágenes, GIFs y videos** del post, con el nombre y la foto de quien lo compartió. Debajo sale un recuadro con la **foto y el nombre del autor original (OP)**: al hacer clic, Discord pregunta si quieres abrir la publicación original |
+| Link de **X/Twitter**, **Instagram**, **TikTok** o cualquier página (botón "Compartir") | 🔄 Se borra el link y aparecen **solo las imágenes, GIFs y videos** del post, con el nombre y la foto de quien lo compartió. Debajo sale un recuadro con la **foto y el nombre del autor original (OP)**: al hacer clic, Discord pregunta si quieres abrir la publicación original |
 | Imagen + texto | 🔄 Se queda la imagen, se quita el texto |
 | Texto, stickers, encuestas, y GIFs o videos **subidos como archivo** | ❌ Se borra, y el bot avisa a la persona con una mención en el canal (que se borra sola a los 8 segundos) y por mensaje privado. Los GIFs y videos solo se aceptan **por link** |
 | GIFs de reacción (botón GIF de Discord, Tenor, Giphy) | ❌ Se borran |
@@ -51,7 +51,7 @@ Igual, pero ejecuta `./iniciar.sh` en la terminal.
 
 ### Activar más canales (o en otro servidor)
 1. Si el canal está en **otro servidor**, primero agrega el bot ahí con el link de invitación que aparece en la ventana negra al encenderlo.
-2. Dentro del canal, escribe **`/solo-arte activar`** y presiona Enter (hay que tener permiso de *Gestionar canales*).
+2. Dentro del canal, escribe **`/solo-arte`**, elige **activar** en la lista que aparece arriba del cuadro de texto y presiona Enter (hay que tener permiso de *Gestionar canales*). Si la lista no aparece y se envía como mensaje normal, también funciona: el bot lo reconoce, lo borra y activa el canal.
    - Por defecto también limpia los mensajes que ya había. Si no quieres eso, elige `limpiar_mensajes_anteriores: False`.
 3. Otros comandos: **`/solo-arte estado`** (qué canales están activos y si les falta algún permiso) y **`/solo-arte desactivar`**.
 
@@ -99,7 +99,7 @@ Cualquier sitio que corra Python sirve. Opciones comunes:
 
 **Limitaciones conocidas**
 - **Instagram** bloquea mucho a los bots: el bot usa servicios públicos (kkinstagram, instagramez, ddinstagram…) y solo toma la **primera** imagen o video de un carrusel. A veces no consigue el nombre del autor y solo muestra "@cuenta · Instagram" o "Instagram". Si un día esos servicios dejan de funcionar, el link simplemente se borra.
-- **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter.
+- **X/Twitter** usa los servicios públicos FxTwitter y vxTwitter; **TikTok** usa tikwm.com (videos sin marca de agua y carruseles de fotos).
 - **YouTube** y otras páginas cuyos videos no se pueden descargar: el link se borra.
 - El límite de tamaño es el del servidor (10 MB sin mejoras, 50 MB con nivel 2, 100 MB con nivel 3). Los videos más pesados se comprimen; si son tan largos que no caben ni comprimidos, se omiten.
 - Convertir GIFs y comprimir videos usa la PC donde corre el bot, y puede tardar unos segundos.
