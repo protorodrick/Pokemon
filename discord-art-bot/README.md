@@ -102,42 +102,45 @@ Y en ese mismo canal, agrega el **rol del bot** con: Ver canal, Enviar mensajes,
 
 Con un servidor en internet, el bot funciona **siempre**, aunque tu laptop esté apagada. Usamos **Oracle Cloud "Always Free"**: un servidor de verdad, **gratis para siempre**, con procesador ARM, hasta 200 GB de disco y 10 TB de transferencia al mes. Es la opción gratuita más potente que existe hoy.
 
-> El servidor no se descarga: vive en internet (en Oracle). Desde tu laptop solo usas el navegador para crearlo, y después `servidor.bat` para manejarlo.
+> El servidor no se descarga: vive en internet (en Oracle). Tú solo haces **3 cosas**; todo lo demás (red, servidor, instalación, encender el bot) lo hace un script automático.
 
-### A) Crear la cuenta (una sola vez, ~15 minutos)
-1. Entra a **oracle.com/cloud/free** → **Start for free** (Comenzar gratis).
-2. Llena tus datos. Te pedirá una **tarjeta** solo para verificar que eres una persona: **no cobra nada** mientras uses lo que dice **"Always Free"** (Siempre gratis). Algunas tarjetas prepagadas o virtuales no se aceptan.
-3. **Región de inicio (Home Region):** elige la más cercana a ti. **No se puede cambiar después.**
+### 1) Crear la cuenta de Oracle (una sola vez, ~15 minutos)
+Esto lo tienes que hacer tú: Oracle verifica que eres una persona.
+1. Entra a **[signup.oraclecloud.com](https://signup.oraclecloud.com)** (o en [oracle.com/cloud/free](https://www.oracle.com/cloud/free/) → **Start for free**).
+2. Llena tus datos y verifica tu correo y teléfono. Te pedirá una **tarjeta de crédito o débito** solo para verificar: puede aparecer un cobro pequeño **temporal** que se devuelve solo. **No cobra nada** mientras no cambies tu cuenta a "Pay As You Go" (no lo hagas). No aceptan tarjetas prepagadas, virtuales ni de débito con PIN.
+3. **Región de inicio (Home Region):** elige la más cercana a ti. **No se puede cambiar después** (el servidor gratis solo se puede crear ahí).
 4. Espera el correo de Oracle que dice que tu cuenta está lista (a veces tarda unos minutos).
 
-### B) Preparar (en la laptop)
-Doble clic en **`preparar_servidor.bat`**. Hace dos cosas:
-- **Copia** un script (como si hicieras Ctrl+C) que instala el bot en el servidor con tu token, tus ajustes y hasta dónde ya revisó cada canal (así no repite nada).
-- **Apaga el bot de la laptop**, para que no publique todo dos veces cuando el servidor se encienda.
+Los primeros 30 días Oracle además te regala créditos de prueba; cuando terminan, todo lo que creamos sigue funcionando, porque es **Always Free** (gratis para siempre).
 
-⚠️ Ese script lleva tu token: pégalo **solo** en el paso C.8, en ningún otro lugar.
+### 2) En la laptop: doble clic en `preparar_servidor.bat`
+Hace todo esto solo:
+- **Apaga el bot de la laptop** (para que no publique todo dos veces cuando el servidor se encienda).
+- **Copia** (como un Ctrl+C) **un comando** que lleva tu token, tus ajustes y hasta dónde ya revisó cada canal (así no repite nada).
+- **Abre** la página de Oracle ([cloud.oracle.com](https://cloud.oracle.com)).
 
-### C) Crear el servidor (en cloud.oracle.com, ~5 minutos)
-1. Menú ☰ → **Compute** → **Instances** → **Create instance** (Crear instancia).
-2. **Name** (Nombre): `solo-arte`.
-3. **Image** (Imagen) → **Change image** → **Ubuntu** → **Canonical Ubuntu 24.04** → Select.
-4. **Shape** (Unidad) → **Change shape** → **Ampere** → **VM.Standard.A1.Flex** → **1 OCPU** y **1 GB de memoria** (si no deja 1 GB, la mínima que te deje) → Select. Debe decir **"Always Free-eligible"**.
-   - ¿Por qué tan poca memoria? Oracle apaga los servidores gratis que parecen "sin usar" (procesador, red **y memoria** por debajo del 20 % durante 7 días). Con 1 GB, el bot usa más del 20 % de la memoria, así que nunca parece "sin usar". Le sobra: el instalador además le agrega 2 GB de memoria de intercambio.
-5. **Networking** (Redes): déjalo como está (crea una red nueva con IP pública).
-6. **SSH keys** (Claves SSH): **Generate a key pair for me** → **Download private key** (Descargar clave privada). Se descarga un archivo `.key`: guárdalo, lo usa `servidor.bat`.
-7. **Boot volume** (Disco): déjalo como está.
-8. **Advanced options** (Opciones avanzadas) → **Management** (Gestión) → **Initialization script** (Script de inicialización) → **Paste cloud-init script** (Pegar script de cloud-init) → haz clic en el cuadro y presiona **Ctrl+V**.
-9. **Create** (Crear). En unos **5–10 minutos** el bot se conecta solo: en Discord aparece **en línea** y revisa #arte por si algo se publicó mientras tanto.
+⚠️ Ese comando lleva tu token: pégalo **solo** en Cloud Shell (paso 3), en ningún otro lugar.
 
-**Si dice "Out of capacity"** (sin capacidad): los servidores Ampere gratis son muy pedidos. Prueba otro **Availability domain** (AD-2, AD-3) en "Placement", o vuelve a intentar más tarde (a veces en otro horario). Mientras tanto, abre `iniciar.bat` para que el bot siga funcionando en la laptop.
+### 3) En la página de Oracle: pegar el comando en Cloud Shell
+1. Inicia sesión.
+2. Arriba a la derecha, haz clic en el ícono de **herramientas para desarrolladores** (un cuadrito con `>_` o `</>`) → **Cloud Shell**. Abajo se abre una terminal negra (la primera vez tarda un minuto).
+3. Haz clic dentro de la terminal y pega con **Ctrl+V** (si no pega: **Ctrl+Shift+V** o clic derecho → **Pegar**; si el navegador pide permiso, acepta). Presiona **Enter**.
+4. Espera a que diga **LISTO** (unos 10 minutos). Puedes dejar la página abierta y hacer otra cosa.
 
-### D) Manejar el servidor: `servidor.bat`
-La primera vez te pide la **IP pública** del servidor (Oracle → Instances → tu servidor → *Public IP address*) y que **arrastres** el archivo `.key` a la ventana. Después tiene un menú:
+El script crea, solo con cosas **Always Free**: una red con salida a internet y un servidor **Ampere (ARM) de 1 OCPU y 1 GB** con Ubuntu 24.04; instala el bot con tu `.env` y comprueba que se conecte a Discord. Al final te muestra la **IP del servidor** (anótala para `servidor.bat`).
+
+- **"Oracle no tiene servidores gratis libres ahora"**: pasa seguido, no es un error tuyo. El script reintenta solo durante 15 minutos; si aun así no hay, más tarde (por ejemplo en unas horas o de noche) abre otra vez `preparar_servidor.bat` y pega de nuevo en Cloud Shell: sigue desde donde quedó, sin crear nada repetido. Mientras tanto, si quieres, abre `iniciar.bat` para que el bot siga funcionando en la laptop.
+- **¿Por qué tan poca memoria?** Oracle apaga los servidores gratis que parecen "sin usar" (procesador, red **y memoria** por debajo del 20 % durante 7 días). Con 1 GB, el bot usa más del 20 % de la memoria, así que nunca parece "sin usar". Le sobra: el instalador además le agrega 2 GB de memoria de intercambio.
+- **Volver a pegar el comando nunca estorba**: si el servidor ya existe, le manda tu `.env` de ahora y reinicia el bot. Sirve, por ejemplo, si el script te dijo que el token no era válido: lo corriges en `.env`, abres `preparar_servidor.bat` y pegas otra vez.
+
+### 4) (Opcional) Manejar el servidor desde la laptop: `servidor.bat`
+La primera vez te pide la **IP del servidor** (la que mostró Cloud Shell al final; también está en Oracle → menú ☰ → Compute → Instances → `solo-arte` → *Public IP address*). La llave para entrar ya la creó `preparar_servidor.bat`. Después tiene un menú:
 1. **Ver lo último que hizo el bot.**
 2. **Enviar los ajustes (.env) de esta laptop al servidor.** Cambias `.env` en la laptop como siempre (por ejemplo, para agregar `X_AUTH_TOKEN` o un canal) y lo envías; el bot del servidor se reinicia solo con lo nuevo.
 3. **Reiniciar** el bot del servidor.
 4. **Apagar** el bot del servidor, para volver a usar la laptop (después abre `iniciar.bat`).
 5. **Encender** el bot del servidor (y apagar el de la laptop).
+6. **Cambiar la IP** guardada.
 
 ### Qué hace el servidor solo
 - Enciende el bot al prenderse y lo vuelve a abrir si se cierra.
@@ -148,7 +151,7 @@ La primera vez te pide la **IP pública** del servidor (Oracle → Instances →
 ### Diferencias honestas con la laptop
 - **YouTube** (y algunas otras páginas) a veces bloquean los servidores de internet. Si pasa, esos links se borran con el aviso de siempre. **X, Bluesky, TikTok, Instagram y pixiv** usan servicios que funcionan igual desde el servidor.
 - Si usas `X_AUTH_TOKEN`, X puede pedirle a esa cuenta que confirme el inicio de sesión al verla desde otro lugar. Si deja de funcionar, repite los pasos de "Tweets +18" y envía el `.env` con `servidor.bat` (opción 2).
-- Oracle puede suspender cuentas gratis que nunca se usan: entra a cloud.oracle.com de vez en cuando (por ejemplo, una vez al mes).
+- Oracle puede suspender cuentas gratis que nunca se usan: entra a [cloud.oracle.com](https://cloud.oracle.com) de vez en cuando (por ejemplo, una vez al mes).
 
 ### Otras opciones
 - **Tu PC**: ya funciona sola mientras esté prendida (ver "El bot funciona solo").

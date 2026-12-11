@@ -8,8 +8,9 @@ if not exist .venv\Scripts\python.exe (
   exit /b
 )
 echo.
-echo  Esto APAGA el bot de esta laptop y COPIA el script para crear tu servidor gratis,
-echo  con tu token y tus ajustes. Luego sigue el README, "Paso 5".
+echo  Esto APAGA el bot de esta laptop, COPIA el comando que crea tu servidor gratis
+echo  (con tu token y tus ajustes) y abre la pagina de Oracle. Despues sigue los
+echo  4 pasos que aparecen abajo.
 echo.
 .venv\Scripts\python.exe segundo_plano.py --preparar-servidor
 pause

@@ -12,11 +12,12 @@ cls
 echo.
 echo  PRIMERA VEZ: conectar esta laptop con tu servidor.
 echo.
-echo  1. En Oracle Cloud: Menu - Compute - Instances - tu servidor.
-echo     Copia la "Public IP address" (Direccion IP publica).
+echo  1. Copia la IP de tu servidor: la que mostro Cloud Shell al final ("IP del servidor"),
+echo     o en Oracle Cloud: Menu - Compute - Instances - solo-arte - "Public IP address".
 set "IP="
 set /p "IP=     Pegala aqui y presiona Enter: "
 if "%IP%"=="" goto configurar
+if exist servidor.key goto guardarip
 echo.
 echo  2. Busca el archivo .key que se descargo al crear el servidor (en Descargas),
 echo     ARRASTRALO a esta ventana y presiona Enter:
@@ -28,6 +29,8 @@ if not exist "%LLAVE%" goto sinllave
 del /f /q servidor.key 2>nul
 copy /y "%LLAVE%" servidor.key >nul
 icacls servidor.key /inheritance:r /grant:r "%USERNAME%:R" >nul
+
+:guardarip
 >servidor_ip.txt echo %IP%
 
 :conectar
@@ -45,7 +48,7 @@ echo   2. Enviar los ajustes (.env) de esta laptop al servidor
 echo   3. Reiniciar el bot del servidor
 echo   4. Apagar el bot del servidor (para volver a usar la laptop)
 echo   5. Encender el bot del servidor (y apagar el de la laptop)
-echo   6. Cambiar la IP o la llave del servidor
+echo   6. Cambiar la IP del servidor
 echo   7. Salir
 echo.
 set "OP="
@@ -55,9 +58,13 @@ if "%OP%"=="2" goto ajustes
 if "%OP%"=="3" goto reiniciar
 if "%OP%"=="4" goto apagar
 if "%OP%"=="5" goto encender
-if "%OP%"=="6" goto configurar
+if "%OP%"=="6" goto cambiarip
 if "%OP%"=="7" exit /b
 goto menu
+
+:cambiarip
+del /q servidor_ip.txt 2>nul
+goto configurar
 
 :ver
 %SSH% "echo; echo Estado del bot: $(systemctl is-active solo-arte); echo; sudo tail -n 60 /opt/solo-arte/bot.log"

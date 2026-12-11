@@ -417,6 +417,8 @@ def vigilar(reemplazo: bool = False, servicio: bool = False):
         yo = candado(PUERTO_VIGILANTE)
     if yo is None:
         return  # ya hay otro funcionando
+    if servicio:  # en el servidor lo enciende y apaga systemd (servidor.bat), nunca detener.bat
+        DETENER.unlink(missing_ok=True)
     registro.info(f"Funcionando en segundo plano (carpeta {CARPETA}).")
     estado = cargar_estado()
     propia = huella(ESTE)
@@ -582,9 +584,28 @@ def ver():
         pass
 
 
+def llave_ssh() -> Path | None:
+    """La llave SSH con la que servidor.bat entra al servidor (se crea una sola vez, solo para este bot)."""
+    llave = CARPETA / "servidor.key"
+    if not llave.exists():
+        try:
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "solo-arte", "-f", str(llave)],
+                           check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, creationflags=SIN_VENTANA)
+        except Exception:
+            return None
+    if EN_WINDOWS:  # (ssh exige que solo tú puedas leerla)
+        subprocess.run(["icacls", str(llave), "/inheritance:r", "/grant:r", f"{os.environ.get('USERNAME', '')}:R"],
+                       capture_output=True, creationflags=SIN_VENTANA)
+    else:
+        llave.chmod(0o600)
+    publica = llave.with_name("servidor.key.pub")
+    return publica if publica.exists() else None
+
+
 def preparar_servidor() -> int:
-    """Apaga el bot de esta laptop y copia al portapapeles el script que, pegado al crear el servidor, instala
-    ahí el bot con tus mismos ajustes (.env) y sabiendo hasta dónde ya revisó cada canal (estado.json)."""
+    """Apaga el bot de esta laptop y copia al portapapeles UN comando para Cloud Shell (la terminal de la
+    página de Oracle) que crea el servidor gratis e instala ahí el bot con tus mismos ajustes (.env) y
+    sabiendo hasta dónde ya revisó cada canal (estado.json). Ver crear_servidor_oracle.sh."""
     env = CARPETA / ".env"
     if not env.exists() or "pega_aqui_el_token" in env.read_text(encoding="utf-8", errors="replace"):
         print("\n  *** Todavía no tienes el token en .env: abre iniciar.bat primero.\n")
@@ -599,26 +620,45 @@ def preparar_servidor() -> int:
         inicio_automatico(False)
     except OSError:
         pass
+    # El script que instala el bot en el servidor al prenderse por primera vez
     archivos = [(".env", env)] + [(n, CARPETA / n) for n in ("estado.json",) if (CARPETA / n).exists()]
     lineas = ["#!/bin/bash",
               "# Bot Solo Arte: instala el bot en este servidor. CONTIENE TU TOKEN: no lo compartas con nadie.",
               "mkdir -p /opt/solo-arte && cd /opt/solo-arte || exit 1"]
-    for nombre, ruta in archivos:  # (solo si no estaban: nunca pisa los del servidor)
-        lineas.append(f"[ -s {nombre} ] || echo '{base64.b64encode(ruta.read_bytes()).decode()}' | base64 -d > {nombre}")
+    for nombre, ruta in archivos:  # tu .env siempre gana; estado.json solo si el servidor aún no tiene uno
+        lineas.append(("(umask 077; " if nombre == ".env" else f"[ -s {nombre} ] || (")
+                      + f"echo '{base64.b64encode(ruta.read_bytes()).decode()}' | base64 -d > {nombre})")
     lineas += ["chmod 600 .env",
                f"curl -fsSL --retry 30 --retry-delay 10 -o /root/instalar_servidor.sh '{URL_BASE}/instalar_servidor.sh'",
                "bash /root/instalar_servidor.sh >> /var/log/solo-arte-instalacion.log 2>&1", ""]
-    script = "\n".join(lineas)
+    inicio = base64.b64encode("\n".join(lineas).encode()).decode()
+    publica = llave_ssh()
+    llave = base64.b64encode(publica.read_bytes()).decode() if publica else ""
+    # UNA línea para Cloud Shell (empieza con espacio y borra el historial: así tu token no queda guardado ahí)
+    comando = f" bash <(curl -fsSL {URL_BASE}/crear_servidor_oracle.sh) '{inicio}' '{llave}'; history -c"
     if EN_WINDOWS:
-        subprocess.run(["clip"], input=script.encode("ascii"), creationflags=SIN_VENTANA, check=True)
+        subprocess.run(["clip"], input=comando.encode("ascii"), creationflags=SIN_VENTANA, check=True)
+        os.startfile("https://cloud.oracle.com/")
     else:
-        print(script)
+        print(comando)
     EN_SERVIDOR.touch()
-    print("\n  ✓ Listo: el script para tu servidor está COPIADO (como si hubieras hecho Ctrl+C).\n"
-          "    Pégalo con Ctrl+V donde dice 'Pegar script de cloud-init' al crear el servidor (README, Paso 5).\n"
-          "    Lleva tu token: pégalo solo ahí, en ningún otro lugar.\n\n"
-          "    El bot de esta laptop quedó apagado. Si al final no creas el servidor, abre iniciar.bat\n"
-          "    para volver a encenderlo aquí.\n")
+    print("\n  ==================================================================\n"
+          "   ✓ El comando para crear tu servidor está COPIADO. Ahora, en la página de\n"
+          "     Oracle que se acaba de abrir (https://cloud.oracle.com):\n\n"
+          "     1. Inicia sesión con tu cuenta de Oracle.\n"
+          "     2. Arriba a la derecha, haz clic en el ícono de herramientas para\n"
+          "        desarrolladores (un cuadrito con  >_  o  </> ) y elige \"Cloud Shell\".\n"
+          "        Abajo se abre una terminal negra (la primera vez tarda un minuto).\n"
+          "     3. Haz clic dentro de la terminal y pega con Ctrl+V (si no pega: Ctrl+Shift+V\n"
+          "        o clic derecho → Pegar; si el navegador pide permiso, acepta).\n"
+          "        Luego presiona Enter.\n"
+          "     4. Espera a que diga LISTO (unos 10 minutos). No hace falta hacer nada más.\n\n"
+          "   Si dice que Oracle no tiene servidores gratis libres, más tarde abre otra vez\n"
+          "   preparar_servidor.bat y pega de nuevo: sigue desde donde quedó.\n\n"
+          "   El comando lleva tu token: pégalo SOLO ahí.\n"
+          "   El bot de esta laptop quedó apagado. Si al final no creas el servidor, abre\n"
+          "   iniciar.bat para volver a encenderlo aquí.\n"
+          "  ==================================================================\n")
     return 0
 
 

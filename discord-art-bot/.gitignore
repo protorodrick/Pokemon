@@ -11,3 +11,4 @@ segundo_plano.tmp
 *.nuevo
 servidor.key
 servidor_ip.txt
+servidor.key.pub
