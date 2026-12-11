@@ -202,19 +202,34 @@ class SoloArte(discord.Client):
             else:
                 log.info("Vigilando #%s (%s) — todo listo.", canal.name, canal.guild.name)
 
+        print("\n  Escribe algo en el canal de arte para probar: cada mensaje que revise el bot aparecerá aquí abajo.\n")
+
+    async def on_disconnect(self):
+        log.warning("Se perdió la conexión con Discord. Reintentando...")
+
+    async def on_resumed(self):
+        log.info("Conexión recuperada.")
+
     # ------------------------------------------------------------ Eventos
     async def on_message(self, message: discord.Message):
-        await self.revisar(message)
+        await self.revisar_seguro(message)
 
     async def on_message_edit(self, antes: discord.Message, despues: discord.Message):
         # Solo si cambió el texto (Discord también "edita" mensajes al agregar vistas previas).
         if antes.content != despues.content:
-            await self.revisar(despues)
+            await self.revisar_seguro(despues)
+
+    async def revisar_seguro(self, message: discord.Message):
+        try:
+            await self.revisar(message)
+        except Exception:
+            log.exception("Error revisando un mensaje de %s", message.author)
 
     # ------------------------------------------------------------ Lógica principal
     async def revisar(self, message: discord.Message):
         if message.guild is None or message.channel.id not in CANALES_ARTE:
             return
+        quien = f"#{message.channel.name} · {message.author.display_name}"
         if message.author.bot or message.webhook_id:
             return
         if message.type not in (discord.MessageType.default, discord.MessageType.reply):
@@ -239,6 +254,7 @@ class SoloArte(discord.Client):
             and not reenviados and not getattr(message, "poll", None)
         )
         if solo_imagenes:
+            log.info("%s: %d imagen(es) — se queda ✓", quien, len(imagenes))
             return  # ¡Perfecto! Se queda como está.
 
         self.procesados.add(message.id)
@@ -257,11 +273,14 @@ class SoloArte(discord.Client):
 
         for url in extraer_urls(texto):
             try:
-                for img_url in await self.imagenes_de_link(url):
+                encontradas = await self.imagenes_de_link(url)
+                antes = len(archivos)
+                for img_url in encontradas:
                     datos = await self.descargar(img_url)
                     if datos:
                         contenido, ext = datos
                         archivos.append((contenido, f"imagen_{len(archivos) + 1}.{ext}"))
+                log.info("%s: link %s → %d imagen(es)", quien, url[:80], len(archivos) - antes)
             except Exception:
                 log.exception("Error procesando el link %s", url)
 
@@ -280,6 +299,11 @@ class SoloArte(discord.Client):
             pass
         except discord.Forbidden:
             log.warning("No tengo permiso de 'Gestionar mensajes' en #%s", message.channel)
+            return
+        if archivos:
+            log.info("%s: mensaje cambiado por %d imagen(es) ✓", quien, len(archivos))
+        else:
+            log.info("%s: mensaje borrado (no tenía imágenes) ✓", quien)
 
     def es_imagen_permitida(self, a: discord.Attachment) -> bool:
         tipo = (a.content_type or "").lower()
@@ -372,8 +396,8 @@ class SoloArte(discord.Client):
         ruta = urlparse(url).path
 
         if es_de(host, DOMINIOS_TWITTER):
-            m = re.search(r"/status(?:es)?/(\d+)", ruta)
-            return await self.imagenes_twitter(m.group(1)) if m else []
+            m = re.search(r"/(?:([^/]+)/)?status(?:es)?/(\d+)", ruta)
+            return await self.imagenes_twitter(m.group(2), m.group(1) or "i") if m else []
 
         if es_de(host, DOMINIOS_INSTAGRAM):
             if ruta.startswith("/share/"):  # links cortos de "compartir": seguir la redirección
@@ -396,9 +420,9 @@ class SoloArte(discord.Client):
                     return imgs[:4]
         return []
 
-    async def imagenes_twitter(self, tweet_id: str) -> list[str]:
+    async def imagenes_twitter(self, tweet_id: str, usuario: str = "i") -> list[str]:
         # 1) FxTwitter
-        data = await self.get_json(f"https://api.fxtwitter.com/status/{tweet_id}")
+        data = await self.get_json(f"https://api.fxtwitter.com/{usuario}/status/{tweet_id}")
         tweet = (data or {}).get("tweet") or {}
         fotos = ((tweet.get("media") or {}).get("photos")) or []
         urls = [f.get("url") for f in fotos if f.get("url")]

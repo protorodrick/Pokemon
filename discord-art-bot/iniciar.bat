@@ -26,6 +26,8 @@ set /p "TOKEN=Token: "
 if "%TOKEN%"=="" goto sintoken
 findstr /v /b /c:"DISCORD_TOKEN=" .env.example > .env
 >>.env echo DISCORD_TOKEN=%TOKEN%
+set "TOKEN="
+cls
 echo.
 echo  Guardado. (Si algun dia necesitas cambiarlo, borra el archivo .env)
 echo.
