@@ -1,0 +1,9 @@
+# El token del bot es una contraseña: NUNCA lo subas a GitHub.
+.env
+datos.json
+datos.tmp
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
